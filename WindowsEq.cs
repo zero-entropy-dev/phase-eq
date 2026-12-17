@@ -44,6 +44,14 @@ internal static class NativeProfile
 
 internal enum EqHealth{Unknown,Idle,Running,Waiting,SwitchedOff,NotUsed,Lost}
 
+internal record OutputRow(string Name,bool Default,bool Editing,bool Attached)
+{
+    public string Status=>string.Join(" · ",new[]{
+        Default?"Windows default":null, Editing?"Editing":null,
+        Attached?"Phase attached":"No Phase engine"
+    }.OfType<string>());
+}
+
 // The Phase engine on one Windows output. Each call opens the output afresh, so
 // sleep, a restart of Windows audio or an undo can never leave a stale handle.
 // Tests pass their own device and host process.
@@ -63,6 +71,50 @@ internal sealed class WindowsOutput(Func<IMMDevice> open,string id,string name,s
     internal EqHealth Health {get;private set;}
     internal string? Elsewhere {get;private set;}
     internal string Name=>name;
+    internal string Id=>id;
+    internal static OutputRow Describe(string id,string name,string? current,string? editing,bool attached)=>
+        new(name,string.Equals(id,current,StringComparison.OrdinalIgnoreCase),
+            string.Equals(id,editing,StringComparison.OrdinalIgnoreCase),attached);
+
+    // Enumerate only on demand. Registry state can lag after a device reconnects.
+    internal static OutputRow[] Outputs(string? editing)
+    {
+        var all=(IMMDeviceEnumerator)new MMDeviceEnumerator();
+        IMMDeviceCollection? devices=null;
+        try
+        {
+            var current=Default();
+            devices=all.EnumAudioEndpoints(0,1); // active playback devices
+            var rows=new List<OutputRow>();
+            int count=devices.GetCount();
+            for(int i=0;i<count;i++)
+            {
+                var device=devices.Item(i);
+                try
+                {
+                    string key=device.GetId();
+                    rows.Add(Describe(key,DeviceName(device,key),current,editing,Attached(key)));
+                }
+                finally{Free(device);}
+            }
+            return rows.OrderByDescending(r=>r.Default).ThenBy(r=>r.Name).ToArray();
+        }
+        finally{Free(devices);Free(all);}
+    }
+    static string DeviceName(IMMDevice device,string key)
+    {
+        IPropertyStore? properties=null;
+        PropVariant value=default;
+        try
+        {
+            properties=device.OpenPropertyStore(0);
+            properties.GetValue(new PropertyKey(new("A45C254E-DF1C-4EFD-8020-67D146A850E0"),14),out value);
+            if(value.Type==31 && Marshal.PtrToStringUni(value.Pointer) is {Length:>0} text)return text;
+        }
+        catch(COMException){ /* Some drivers only supply the short label. */ }
+        finally{PropVariantClear(ref value);Free(properties);}
+        return Label(key);
+    }
     // Kept beside the engine by audio/Attach.ps1, where only administrators can change it.
     internal static string? Remover
     {
@@ -296,9 +348,15 @@ internal struct PropVariant
 [ComImport,Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 internal interface IMMDeviceEnumerator
 {
-    void EnumAudioEndpoints();
+    IMMDeviceCollection EnumAudioEndpoints(int flow,int state);
     [PreserveSig] int GetDefaultAudioEndpoint(int flow,int role,out IMMDevice? device);
     IMMDevice GetDevice([MarshalAs(UnmanagedType.LPWStr)] string id);
+}
+[ComImport,Guid("0BD7A1BE-7A1A-44DB-8397-CC5392387B5E"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+internal interface IMMDeviceCollection
+{
+    int GetCount();
+    IMMDevice Item(int index);
 }
 [ComImport,Guid("D666063F-1587-4E43-81F1-B948E807363F"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 internal interface IMMDevice

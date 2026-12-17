@@ -98,6 +98,7 @@
      </StackPanel>
     </Border>
     <DockPanel Grid.Column="1">
+     <Button x:Name="OutputsButton" Content="Outputs" Click="ShowOutputs" DockPanel.Dock="Left" Padding="7,4" Margin="0,0,10,0" VerticalAlignment="Center" Foreground="{StaticResource Second}"/>
      <Button x:Name="EqRestore" DockPanel.Dock="Right" Content="Restore original" Visibility="Collapsed" Click="RestoreOriginal" Background="Transparent" Foreground="{StaticResource Soft}" FontSize="12" Padding="8,4" Margin="8,0,0,0" VerticalAlignment="Center" ToolTip="Take Phase off this output and put your original sound back"/>
      <TextBlock VerticalAlignment="Center" x:Name="EqDetail" Foreground="{StaticResource Soft}" TextWrapping="Wrap" FontSize="12"/>
     </DockPanel>
@@ -106,5 +107,33 @@
   </Border>
   <p:EqPreamp x:Name="TrimPanel" Grid.RowSpan="4"/>
   <p:EqShelf x:Name="Shelf" Grid.RowSpan="4"/>
+  <Grid x:Name="OutputsLayer" Grid.RowSpan="4" Visibility="Collapsed" Background="Transparent"
+        MouseDown="DismissOutputs" KeyboardNavigation.TabNavigation="Cycle">
+   <Border x:Name="OutputsCard" HorizontalAlignment="Left" VerticalAlignment="Bottom" Margin="82,0,0,42"
+           Background="{StaticResource Panel}" BorderBrush="{StaticResource Rail}" BorderThickness="1"
+           Width="336" CornerRadius="8" Padding="14,10">
+    <DockPanel>
+     <DockPanel DockPanel.Dock="Top" Margin="0,0,0,6">
+      <Button x:Name="CloseOutputs" DockPanel.Dock="Right" Content="×" AutomationProperties.Name="Close outputs" Click="HideOutputs" Padding="7,1" FontSize="16"/>
+      <TextBlock Text="Playback outputs" VerticalAlignment="Center" Foreground="{StaticResource Ink}" FontWeight="SemiBold"/>
+     </DockPanel>
+     <TextBlock x:Name="OutputNote" DockPanel.Dock="Bottom" TextWrapping="Wrap" Foreground="{StaticResource Soft}" Margin="0,8,0,2"/>
+     <ScrollViewer MaxHeight="180" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+      <ItemsControl x:Name="OutputRows">
+       <ItemsControl.ItemTemplate>
+        <DataTemplate>
+         <Border BorderBrush="{StaticResource Rail}" BorderThickness="0,1,0,0" Padding="0,8">
+          <StackPanel>
+           <TextBlock Text="{Binding Name}" TextWrapping="Wrap" Foreground="{StaticResource Ink}" FontFamily="Segoe UI" FontSize="13"/>
+           <TextBlock x:Name="DeviceStatus" Text="{Binding Status}" TextWrapping="Wrap" Foreground="{StaticResource Second}" Margin="0,3,0,0"/>
+          </StackPanel>
+         </Border>
+        </DataTemplate>
+       </ItemsControl.ItemTemplate>
+      </ItemsControl>
+     </ScrollViewer>
+    </DockPanel>
+   </Border>
+  </Grid>
  </Grid>
 </Window>

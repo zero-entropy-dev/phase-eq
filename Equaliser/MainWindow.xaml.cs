@@ -21,6 +21,17 @@ public partial class MainWindow:Window
     public static int Main(string[] args)
     {
         var clock=Stopwatch.StartNew();
+        if(args is ["--outputs"])
+        {
+            try
+            {
+                var rows=WindowsOutput.Outputs(null);
+                if(rows.Length==0)Console.WriteLine("No active playback outputs.");
+                foreach(var row in rows)Console.WriteLine($"{row.Name} · {row.Status}");
+                return 0;
+            }
+            catch(Exception){Console.Error.WriteLine("Windows outputs unavailable.");return 1;}
+        }
         bool measure=args.Contains("--measure"),test=args.Contains("--test");
         // The editor repaints only during interaction. Avoid a persistent D3D device.
         if(!measure || !args.Contains("--hardware"))System.Windows.Media.RenderOptions.ProcessRenderMode=RenderMode.SoftwareOnly;
@@ -98,6 +109,43 @@ public partial class MainWindow:Window
     }
     partial void OutputChanged()=>EqRestore.Visibility=
         !EqOffline && WindowsOutput.Remover!=null?Visibility.Visible:Visibility.Collapsed;
+    int outputRequest;
+    async void ShowOutputs(object sender,RoutedEventArgs e)
+    {
+        var request=++outputRequest;
+        OutputsLayer.Visibility=Visibility.Visible;
+        CloseOutputs.Focus();
+        OutputRows.ItemsSource=null;
+        OutputNote.Text="Checking Windows outputs…";
+        var editing=(link as WindowsOutput)?.Id;
+        try
+        {
+            var rows=await Task.Run(()=>WindowsOutput.Outputs(editing));
+            if(request==outputRequest)DisplayOutputs(rows);
+        }
+        catch(Exception)
+        {
+            if(request==outputRequest)OutputNote.Text="Windows outputs unavailable. Reopen to retry.";
+        }
+    }
+    void DisplayOutputs(OutputRow[] rows)
+    {
+        OutputRows.ItemsSource=rows;
+        OutputNote.Text=rows.Length==0?"No active playback outputs.":
+            rows.Any(r=>r.Editing)?"Editing marks the output this window controls.":
+            link is WindowsOutput?"The edited output is no longer active.":
+            link is ApoLink?"Edits go to Equalizer APO on its configured outputs.":"Preview only. Edits won’t change audio.";
+    }
+    void DismissOutputs(object sender,MouseButtonEventArgs e)
+    {
+        if(e.OriginalSource==OutputsLayer){HideOutputs(sender,e);e.Handled=true;}
+    }
+    void HideOutputs(object sender,RoutedEventArgs e)
+    {
+        ++outputRequest;
+        OutputsLayer.Visibility=Visibility.Collapsed;
+        OutputsButton.Focus();
+    }
     async void RestoreOriginal(object sender,RoutedEventArgs e)
     {
         if(WindowsOutput.Remover is not {} script)return;
@@ -209,6 +257,11 @@ public partial class MainWindow:Window
     }
     void Keys(object sender,KeyEventArgs e)
     {
+        if(OutputsLayer.Visibility==Visibility.Visible)
+        {
+            if(e.Key==Key.Escape){HideOutputs(sender,e);e.Handled=true;}
+            return;
+        }
         if(Shelf.Visibility==Visibility.Visible)return;
         if(CurveShortcut(e))return;
         if(Keyboard.FocusedElement is TextBox field)
@@ -277,6 +330,12 @@ public partial class MainWindow:Window
     {
         void Check(bool ok,string message){if(!ok)throw new Exception(message);Console.WriteLine("PASS "+message);}
         Check(link==null && Curve.Bands.Length==10 && Curve.Bands.All(b=>b.Db==0),"Isolated ten-band launch");
+        var original=WindowsOutput.Describe("old","Speakers","new","OLD",true);
+        var current=WindowsOutput.Describe("new","Speakers","NEW","old",false);
+        Check(original.Editing && !original.Default && current.Default && !current.Editing && !current.Attached,
+            "Same name, distinct default and edit targets");
+        DisplayOutputs([]);
+        Check(OutputNote.Text=="No active playback outputs.","Empty output snapshot");
         TestCurveLibrary(Check);
         ChooseTestPreset("Electronic");
         Check(Curve.Bands.Length==4 && Quality.Text==.6.ToString(),"Preset and band fields");
@@ -372,6 +431,14 @@ public partial class MainWindow:Window
         Check(Curve.Bands.Length==4,"Undo restores the removed band");
         Curve.ReplaceSelected(new(104.76,-2.66,.75));
         ApplyEq(null,EventArgs.Empty);
+        OutputsLayer.Visibility=Visibility.Visible;
+        DisplayOutputs([current,original with {Editing=false}]);
+        Render(560,360,"eq-outputs");
+        var presenter=(ContentPresenter)OutputRows.ItemContainerGenerator.ContainerFromIndex(0);
+        Check(OutputRows.ItemTemplate.FindName("DeviceStatus",presenter) is TextBlock
+            {Text:"Windows default · No Phase engine",ActualHeight:>0},"Output status rendered in the compact editor");
+        HideOutputs(this,new());
+        Check(OutputsLayer.Visibility==Visibility.Collapsed && link==fileOutput,"Output snapshot keeps the binding");
         Render(1160,620,"eq-wide");
         Render(1536,884,"eq-full");
         ToggleEq(this,new());

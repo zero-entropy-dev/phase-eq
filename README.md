@@ -27,6 +27,8 @@ For an isolated UI check, use `dotnet bin/eq/PhaseEQ.dll --test` instead of laun
 
 ## What changes your sound?
 
+Open **Outputs** beside A/B for a read-only snapshot of Windows playback devices. **Windows default** and **Editing** can differ if you switch devices while the editor is open. **Phase attached** describes registration. The main status line reports processing. Reopen the list to refresh, or run `dotnet bin/eq/PhaseEQ.dll --outputs` to check devices without opening a window.
+
 The editor can preview curves and copy filters without an engine. On a configured output it can control [Equalizer APO](https://sourceforge.net/projects/equalizerapo/) or the native Phase engine. Edits can affect every app using that output and persist after the window closes. Use the power button to bypass EQ before closing if you want the original sound.
 
 **Building the editor does not install a system audio effect.** The native engine has processed live audio on one ARM64 laptop. Broader device support, restart, sleep and recovery still need testing. There is no general-purpose native installer in this release.
