@@ -1,0 +1,9 @@
+bin/
+obj/
+.vs/
+*.user
+*.log
+*.pfx
+*.key
+.env*
+/AGENTS.md

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <assemblyIdentity name="Phase.EQ.ActivationTest" version="0.1.0.1" type="win32" processorArchitecture="*"/>
+  <file name="PhaseAudio.dll">
+    <comClass clsid="{D1407EA2-6804-4A65-99A5-47ED1B2488BC}" threadingModel="Both"/>
+  </file>
+</assembly>

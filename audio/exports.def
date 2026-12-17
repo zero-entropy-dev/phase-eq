@@ -1,0 +1,4 @@
+LIBRARY PhaseAudio
+EXPORTS
+    DllGetClassObject
+    DllCanUnloadNow

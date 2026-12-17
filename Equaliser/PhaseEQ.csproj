@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <AssemblyName>PhaseEQ</AssemblyName>
+    <RootNamespace>Phase</RootNamespace>
+    <ApplicationIcon>PhaseEQ.ico</ApplicationIcon>
+    <Version>0.1.0</Version>
+    <PhaseBuild>13</PhaseBuild>
+    <FileVersion>$(Version).$(PhaseBuild)</FileVersion>
+    <Company>Phase</Company>
+    <Description>Phase EQ</Description>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <NuGetAudit>false</NuGetAudit>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../EqCurve.cs;../EqPanel.cs;../Equalizer.cs;../WindowsEq.cs;../Local.cs;../EqLibrary.cs;../EqLibraryTests.cs;../EqShelf.xaml.cs"/>
+    <Page Include="../EqShelf.xaml" Link="EqShelf.xaml"/>
+    <Page Include="../EqBar.xaml" Link="EqBar.xaml"/>
+    <Page Include="../EqControls.xaml" Link="EqControls.xaml"/>
+    <Page Include="../EqPreamp.xaml" Link="EqPreamp.xaml"/>
+    <Compile Include="../EqPreamp.xaml.cs"/>
+    <Compile Include="../EqBar.xaml.cs"/>
+    <Compile Include="../audio/LiveCheck.cs" Condition="'$(NativeLab)'=='true'"/>
+  </ItemGroup>
+</Project>

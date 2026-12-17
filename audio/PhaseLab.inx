@@ -1,0 +1,54 @@
+; Only for a clean Microsoft SYSVAD base sample in a disposable test environment.
+[Version]
+Signature="$Windows NT$"
+Class=Extension
+ClassGuid={E2F84CE7-8EFA-411C-AA69-97454CA4CB57}
+ExtensionId={F1C68FE9-3A3C-49D1-BB48-409F95DE8DA7}
+Provider=%Vendor%
+DriverVer=12/15/2026,0.1.0.1
+CatalogFile=PhaseLab.cat
+PnpLockdown=1
+
+[Manufacturer]
+%Vendor%=Targets,NT$ARCH$.10.0...22621
+
+[Targets.NT$ARCH$.10.0...22621]
+%Label%=Speaker,ROOT\sysvad_ComponentizedAudioSample
+
+[Speaker.NT]
+
+[Speaker.NT.Components]
+AddComponent=PhaseEQ,,Effect
+
+[Effect]
+ComponentIDs=VEN_PHASE&CID_PARAMETRICEQ
+Description=%Label%
+
+[Speaker.NT.Interfaces]
+AddInterface=%Audio%,TopologySpeaker,Endpoint
+AddInterface=%Topology%,TopologySpeaker,Endpoint
+
+[Endpoint]
+AddReg=Settings
+
+[Settings]
+HKR,FX\0,%Association%,0x00000002,%Any%
+HKR,FX\0,%ModeEffect%,0x00000002,%Class%
+HKR,FX\0,%Modes%,0x00010002,%DefaultMode%,%MediaMode%
+HKR,FX\0\%Class%,%Association%,0x00000002,%Any%
+; PEQ1 flat curve. Preserve the user profile on update.
+HKR,FX\0\%Class%\User,%Profile%,0x00000003,50,45,51,31,00,00,00,00,00,00,00,00,00,00,00,00
+
+[Strings]
+Vendor="Phase"
+Label="Phase EQ virtual speaker test"
+Audio="{6994AD04-93EF-11D0-A3CC-00A0C9223196}"
+Topology="{DDA54A40-1E4C-11D1-A050-405705C10000}"
+Class="{D1407EA2-6804-4A65-99A5-47ED1B2488BC}"
+Profile="{D1407EA2-6804-4A65-99A5-47ED1B2488BC},2"
+Any="{00000000-0000-0000-0000-000000000000}"
+Association="{D04E05A6-594B-4FB6-A80D-01AF5EED7D1D},0"
+ModeEffect="{D04E05A6-594B-4FB6-A80D-01AF5EED7D1D},6"
+Modes="{D3993A3F-99C2-4402-B5EC-A92A0367664B},6"
+DefaultMode="{C18E2F7E-933D-4965-B7D1-1EEF228D2AF3}"
+MediaMode="{4780004E-7133-41D8-8C74-660DADD2C0EE}"
