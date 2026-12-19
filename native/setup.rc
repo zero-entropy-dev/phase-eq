@@ -1,0 +1,3 @@
+// What setup.h unpacks. Check.ps1 builds the engine first and points the search path at it.
+10 RCDATA "PhaseAudio.dll"
+11 RCDATA "Attach.ps1"

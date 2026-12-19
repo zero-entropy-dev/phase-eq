@@ -36,13 +36,13 @@ Picking a device, including the ticked one, makes it the Windows playback device
 
 The editor can preview curves and copy filters without an engine. On a configured output it can control [Equalizer APO](https://sourceforge.net/projects/equalizerapo/) or the native Phase engine. Edits can affect every app using that output and persist after the window closes. Turn **EQ off** before closing if you want the original sound.
 
-**Building the editor does not install a system audio effect.** The native engine has processed live audio on one ARM64 laptop. Broader device support, restart, sleep and recovery still need testing. There is no general-purpose native installer in this release.
+**Building the editor does not install a system audio effect.** The native engine has processed live audio on one ARM64 laptop. Broader device support, restart, sleep and recovery still need testing. An [installer](native/README.md#the-installer) can be built from source but is not ready for everyday PCs.
 
 ## Inside the project
 
 - [Editor](Equaliser/PhaseEQ.csproj) · WPF, a [custom curve display](EqCurve.cs), named presets and separate A/B drafts.
 - [Audio engine](audio/engine.h) · Up to 16 bell filters, preamp and short transitions between curves. Windows hosts the effect, so the editor can close.
-- [Native editor](native/README.md) · The whole editor without .NET. Built from source for now, with no installer.
+- [Native editor](native/README.md) · The whole editor without .NET, and an installer that carries the engine. Built from source for now.
 - [Native tests](audio/README.md) · Build the engine and measure its response without changing a playback device.
 
 When reporting an issue, include the Windows build, CPU architecture, output model, audio engine and steps to reproduce. Leave out device IDs and personal paths.

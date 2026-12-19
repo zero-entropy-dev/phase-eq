@@ -47,7 +47,7 @@ static void picture(App& app,const wchar_t* folder,const wchar_t* name,double wi
     brushes.close();
 }
 
-static wchar_t wanted[TextMax],asked[640],menuText[4096];
+static wchar_t wanted[TextMax],asked[1200],pressed[64],menuText[4096];
 static bool answer=true;
 static int questions=0;
 static int chooseByName(App&,HMENU m) {
@@ -63,7 +63,7 @@ static int chooseByName(App&,HMENU m) {
     }
     return found;
 }
-static bool reply(App&,const wchar_t* text,const wchar_t*){++questions;copy(asked,text);return answer;}
+static bool reply(App&,const wchar_t* text,const wchar_t* yes){++questions;copy(asked,text);copy(pressed,yes);return answer;}
 
 static void pump(App& app) {
     MSG m;
@@ -188,6 +188,24 @@ static void drive(App& app,Pretend& pc) {
     copy(wanted,L"Remove Phase");click(DeviceItem);pump(app);
     need(wcsstr(asked,L"Remove Phase from all") && !app.editor.linked && !wcscmp(app.powerText(),L"Set up") && wcsstr(status(),L"Original sound restored"),"removal");
     click(PowerItem);pump(app);need(app.editor.linked && pc.devices[1].ready,"the Set up button sets up this device");
+    need(!wcsstr(asked,L"safety setting"),"the Windows setting only comes up when it must change");
+
+    // As the installer opens it, on a PC that has never had Phase.
+    for(auto& d:pc.devices)d.ready=false;
+    pc.accepting=false;app.editor.open(nullptr);app.refresh();
+    const int adds=pc.adds;
+    answer=false;app.welcome();pump(app);
+    need(wcsstr(asked,L"changes a Windows safety setting") && wcsstr(asked,L"any app on this PC") && wcsstr(asked,L"changes the setting back"),"the Windows setting is explained");
+    need(!wcscmp(pressed,L"Allow and set up") && pc.adds==adds && !pc.accepting && !app.editor.linked && !wcscmp(app.powerText(),L"Set up"),"and no leaves the PC alone");
+    answer=true;app.welcome();pump(app);need(pc.adds==adds+1 && pc.accepting && app.editor.linked,"yes sets it up");
+    questions=0;app.welcome();pump(app);need(!questions && pc.adds==adds+1,"opening it again asks nothing");
+    pc.old=true;pc.declined=true;app.welcome();pump(app);
+    need(questions==1 && wcsstr(asked,L"Update Phase") && pc.old && app.editor.linked && !wcscmp(status(),L"Nothing changed."),"declining an engine update keeps the old one");
+    pc.declined=false;const int plays=pc.plays;app.welcome();pump(app);
+    need(!pc.old && app.editor.linked && pc.plays==plays && wcsstr(status(),L"up to date"),"an engine update changes nothing else");
+    pc.old=true;pc.addFails=true;app.welcome();pump(app);need(wcsstr(status(),L"Couldn’t update") && app.editor.linked,"a failed update is admitted");
+    pc.old=pc.addFails=false;
+    puts("PASS first run, the Windows setting, and engine updates");
     for(auto& d:pc.devices)d.ready=true;
     pc.now=0;pc.clock+=1000;send(WM_TIMER,WatchTimer);send(WM_TIMER,WatchTimer);
     puts("PASS one-click switching, setup, refusal, declining and removal");
@@ -256,7 +274,20 @@ static void timing(App& app,D2D1_RENDER_TARGET_TYPE kind,const char* name) {
 }
 
 int wmain(int count,wchar_t** words) {
-    if(count<3){puts("PhaseEQ.Test.exe <check|measure|stay> <folder>");return 2;}
+    if(count<3){puts("PhaseEQ.Test.exe <check|measure|stay|unpack> <folder>, or plan <device>");return 2;}
+    if(!wcscmp(words[1],L"unpack")) {
+        static Kit kit;
+        need(kit.open(words[2]),"unpack the engine and script");
+        ExitProcess(0); // Without tidying up, so the files can be compared.
+    }
+    if(!wcscmp(words[1],L"plan")) {
+        // Reads the real PC and changes nothing.
+        Windows real;
+        wchar_t why[TextMax];
+        const bool no=real.refusal(words[2],why);
+        printf("%s%ls%s%s\n",no?"REFUSED ":"READY",no?why:L"",real.accepts()?", unsigned effects allowed":"",real.stale()?", engine differs":"");
+        return 0;
+    }
     need(SUCCEEDED(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED)) && SUCCEEDED(openGraphics()),"graphics");
     static App app;
     static Pretend pc;
@@ -275,6 +306,17 @@ int wmain(int count,wchar_t** words) {
         RECT r;GetClientRect(app.window,&r);
         printf("Full screen, %ld by %ld pixels\n",r.right,r.bottom);
         timing(app,D2D1_RENDER_TARGET_TYPE_SOFTWARE,"software");
+    } else if(!wcscmp(words[1],L"ask")) {
+        // The real question, about pretend devices. Cancels itself.
+        for(auto& d:pc.devices)d.ready=false;
+        pc.accepting=false;app.editor.open(nullptr);app.refresh();
+        app.ask=askPerson;
+        SetTimer(nullptr,0,3000,[](HWND,UINT,UINT_PTR,DWORD){if(HWND box=FindWindowW(L"#32770",L"Phase EQ"))PostMessageW(box,WM_CLOSE,0,0);});
+        puts("ready");fflush(stdout);
+        app.welcome();pump(app);
+        wchar_t said[TextMax];app.editor.status(said);
+        need(!pc.adds && !wcscmp(said,L"Nothing changed."),"closing the real question changes nothing");
+        puts("PASS the real question opens, and closing it changes nothing");
     } else if(!wcscmp(words[1],L"stay")) {
         app.editor.choosePreset(3);app.refresh();
         MSG m;

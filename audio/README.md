@@ -30,8 +30,12 @@ The Windows Driver Kit is optional for the offline engine tests. Packaging uses 
 
 **Setup without Equalizer APO has not been tried on a real device.**
 
+`-Stage Setup` is what the [installed app](../native/README.md#the-installer) runs. It attaches, adds the other outputs, or updates the engine, whichever is needed. `-AllowUnsigned` lets it turn on the Windows setting for unsigned effects. The app passes that only after asking. Undo puts the old value back, unless something else changed it or another unsigned effect needs it. `-Forget` also removes Phase's own notes.
+
+Undo acts as an administrator on its record in `%ProgramData%\Phase EQ`. Windows lets anyone create files there, so setup closes that folder to everyone else, and refuses a folder or record that an administrator didn't make.
+
 Setup refuses an output, without changing it, when:
 
-- Windows does not already accept unsigned audio effects, or enhancements are off.
+- Windows does not accept unsigned audio effects and `-AllowUnsigned` is missing, or enhancements are off.
 - The output chains several effects per slot, uses only the older effect slots or has no effect settings.
 - Equalizer APO is only partly set up there, or did not record the maker's last effect.

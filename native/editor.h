@@ -51,9 +51,11 @@ struct System {
     virtual bool list(Devices& found)=0;
     virtual bool play(const wchar_t* id)=0;
     virtual bool refusal(const wchar_t* id,wchar_t (&why)[TextMax])=0; // True when it can't be used.
-    virtual bool add(const wchar_t* id)=0;                        // False when permission was declined.
+    virtual bool add(const wchar_t* id,bool allow)=0;             // False when permission was declined.
     virtual int restore()=0;                                      // 0 done, 1 declined, 2 failed.
     virtual bool removable()=0;
+    virtual bool accepts()=0;                                     // Windows already loads unsigned effects.
+    virtual bool stale()=0;                                       // This app brought a newer engine.
 };
 
 struct Preset { const wchar_t* name; unsigned count; Band bands[10]; };

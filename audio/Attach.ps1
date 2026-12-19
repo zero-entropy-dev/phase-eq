@@ -4,13 +4,19 @@
 # undo never depends on the app or this folder.
 # Attach starts with one output. Add then covers every other output that can take
 # Phase, connected or not, with one break in the sound. Switching needs no setup.
-# Plan and Status only read. Attach, Add and Undo need an elevated shell.
+# Setup is for the installed app. It does whichever of those is needed, updates an
+# older engine and finishes an interrupted undo first.
+# Plan and Status only read. The others need an elevated shell.
 # Runs in Windows PowerShell 5.1 and PowerShell 7, so undo never needs an install.
 param(
-    [Parameter(Mandatory)][ValidateSet('Plan','Attach','Add','Undo','Status')][string]$Stage,
+    [Parameter(Mandatory)][ValidateSet('Plan','Setup','Attach','Add','Undo','Status')][string]$Stage,
     [string]$Endpoint,
     [string]$Engine,
     [switch]$RestartAudio,
+    # Let Windows load unsigned audio effects, for every app. Only after the person agrees.
+    [switch]$AllowUnsigned,
+    # After Undo, also delete the notes it keeps about itself.
+    [switch]$Forget,
     # A key under HKCU and a folder that stand in for Windows. See TestAttach.ps1.
     [string]$TestRoot,[string]$TestFolder,[string]$FailAt,[switch]$NoRollback
 )
@@ -44,6 +50,8 @@ if($test){
 # The engine writes to these only if they already exist.
 $logs="$folder\PhaseAudio.dll.log","$folder\PhaseAudio.dll.now"
 $record="$records\undo.json"
+# An engine on its way in, and the one it replaces. Windows may still have that loaded.
+$spare="$folder\PhaseAudio.new","$folder\PhaseAudio.old"
 $class="$classes\CLSID\$phase"
 $effect="$classes\AudioEngine\AudioProcessingObjects\$phase"
 
@@ -139,17 +147,45 @@ function Get-Snapshot([string]$Id){
         foreach($n in ($k.GetSubKeyNames() | Sort-Object)){"key $n"}
     })
 }
+# Windows lets anyone create files in ProgramData. Undo does as its record says, as an
+# administrator, so only an administrator may have written it.
+$trusted=@('S-1-5-32-544','S-1-5-18')
+if($test){$trusted+=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value}
+function Assert-Trusted([string]$Path){
+    $owner=(Get-Acl -LiteralPath $Path).GetOwner([Security.Principal.SecurityIdentifier]).Value
+    if($owner -notin $trusted -or ([IO.File]::GetAttributes($Path) -band [IO.FileAttributes]::ReparsePoint)){
+        throw "Another program made $Path. Nothing was changed. Delete it, then try again."
+    }
+}
+function Protect-Records{
+    [IO.Directory]::CreateDirectory($records)|Out-Null
+    Assert-Trusted $records
+    # Set-Acl would also write the owner and audit list. Only who may change it matters.
+    $acl=New-Object Security.AccessControl.DirectorySecurity
+    $acl.SetAccessRuleProtection($true,$false)
+    foreach($sid in $trusted+'S-1-5-32-545'){
+        $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.SecurityIdentifier]::new($sid),
+            $(if($sid -in $trusted){'FullControl'}else{'ReadAndExecute'}),'ContainerInherit,ObjectInherit','None','Allow'))
+    }
+    $at=New-Object IO.DirectoryInfo $records
+    if('IO.FileSystemAclExtensions' -as [type]){[IO.FileSystemAclExtensions]::SetAccessControl($at,$acl)}else{$at.SetAccessControl($acl)}
+}
 function Read-Record{
     if(!(Test-Path -LiteralPath $record -PathType Leaf)){throw 'No undo record. Nothing was attached by this tool.'}
+    Assert-Trusted $records
+    Assert-Trusted $record
     $r=[IO.File]::ReadAllText($record) | ConvertFrom-Json
     # Schemas 1 to 3 held one output. Schema 3 could also name the output Phase had
     # just left, whose keys may still need removing. Schema 4 lists every output.
+    # Schema 5 adds whether Phase let Windows load unsigned effects, and the value before.
     if($r.Schema -in 1,2,3){
         $r=[pscustomobject]@{
-            Schema=4;Previous=$(if($r.PSObject.Properties['Previous']){[string]$r.Previous}else{''})
+            Schema=5;Allowed=$null;Previous=$(if($r.PSObject.Properties['Previous']){[string]$r.Previous}else{''})
             Outputs=@([pscustomobject]@{Endpoint=$r.Endpoint;Output=$r.Output;Slots=@($r.Slots);Snapshot=@($r.Snapshot)})
         }
-    }elseif($r.Schema -ne 4){throw 'Unreadable undo record'}
+    }elseif($r.Schema -eq 4){
+        $r=[pscustomobject]@{Schema=5;Allowed=$null;Previous=[string]$r.Previous;Outputs=@($r.Outputs)}
+    }elseif($r.Schema -ne 5){throw 'Unreadable undo record'}
     $r.Outputs=@($r.Outputs)
     foreach($id in @(Get-Ids $r)+@($r.Previous | Where-Object {$_})){if($id -notmatch "^$guid$"){throw 'Unreadable undo record'}}
     $r
@@ -266,14 +302,14 @@ function Get-Plan([string]$Id,$Set){
     # Always last. Only then does the stream slot start using Phase.
     $slots+=[pscustomobject]@{Step='stream';Name="$fxSet,5";Before=$stream;After=$phase}
     # Missing on a PC that never had an unsigned effect. Setup must ask before changing it.
-    if((Read-Value $audio 'DisableProtectedAudioDG') -ne 1){throw 'This PC does not accept unsigned audio effects'}
+    if(!$AllowUnsigned -and !(Test-Unsigned)){throw 'This PC does not accept unsigned audio effects'}
     $dll=(Resolve-Path -LiteralPath $Engine).ProviderPath
     $bytes=[IO.File]::ReadAllBytes($dll)
     $machine=[BitConverter]::ToUInt16($bytes,4+[BitConverter]::ToInt32($bytes,60))
     # An emulated shell can report its own architecture as that of Windows.
     $native=(Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment').PROCESSOR_ARCHITECTURE
     $expected=if($native -eq 'ARM64'){0xAA64}else{0x8664}
-    if($machine -ne $expected){throw 'The engine is for a different processor'}
+    if($machine -ne $expected){throw "This copy of Phase EQ is for a different processor. Install the $(if($native -eq 'ARM64'){'ARM64'}else{'x64'}) one."}
     [pscustomobject]@{
         Endpoint=$Id
         Output=[string](Read-Value "$render\$Id\Properties" '{a45c254e-df1c-4efd-8020-67d146a850e0},2')
@@ -293,6 +329,35 @@ function Restart-Audio{
     try{Stop-Service AudioEndpointBuilder -Force -Confirm:$false}
     finally{Start-Service AudioEndpointBuilder;Start-Service Audiosrv}
 }
+function Test-Unsigned{(Read-Value $audio 'DisableProtectedAudioDG') -eq 1}
+function Get-Allowed{
+    # What to put back later, or nothing when the PC already accepts unsigned effects.
+    # PowerShell 5.1 writes a function's missing answer to JSON as {}, so say null outright.
+    if(Test-Unsigned){return $null}
+    $was=Read-Value $audio 'DisableProtectedAudioDG'
+    [pscustomobject]@{Before=$(if($null -eq $was){$null}else{[int]$was})}
+}
+function Find-Unsigned{
+    # Another app's effect that Windows would refuse to load without the setting.
+    foreach($id in @(Read-Key "$classes\AudioEngine\AudioProcessingObjects" {param($k) $k.GetSubKeyNames()})){
+        if($id -eq $phase){continue}
+        $dll=[Environment]::ExpandEnvironmentVariables([string](Read-Value "$classes\CLSID\$id\InprocServer32" '')).Trim('"')
+        if(!$dll){continue}
+        if(![IO.Path]::IsPathRooted($dll)){$dll=[IO.Path]::Combine([Environment]::SystemDirectory,$dll)}
+        if((Test-Path -LiteralPath $dll -PathType Leaf) -and (Get-AuthenticodeSignature -LiteralPath $dll).Status -ne 'Valid'){
+            $name=[string](Read-Value "$classes\AudioEngine\AudioProcessingObjects\$id" 'FriendlyName')
+            return $(if($name){$name}else{[IO.Path]::GetFileName($dll)})
+        }
+    }
+}
+function Reset-Unsigned($Set){
+    # Only a setting Phase changed, and only while it is still as Phase left it.
+    if(!$Set.Allowed -or !(Test-Unsigned)){return}
+    $other=Find-Unsigned
+    if($other){"NOTE Windows still accepts unsigned effects, because $other needs it.";return}
+    if($null -eq $Set.Allowed.Before){Remove-Value $audio 'DisableProtectedAudioDG'}
+    else{Set-Value $audio 'DisableProtectedAudioDG' ([int]$Set.Allowed.Before) 'DWord'}
+}
 function Undo-Attach{
     $r=Read-Record
     # Sound first, on every output. Stop using Phase before anything it needs goes away.
@@ -301,6 +366,7 @@ function Undo-Attach{
         foreach($s in @(Get-Held $fx $o.Slots)){Put-Slot $fx $s 'Before'}
     }
     foreach($o in $r.Outputs){if(Test-PhaseSlot $o.Endpoint){throw 'Phase is still in an effect slot. Nothing was removed.'}}
+    $kept=@(Reset-Unsigned $r)
     if($RestartAudio){Restart-Audio}
     foreach($o in $r.Outputs){Remove-PhaseKeys $o.Endpoint}
     if($r.Previous){Remove-PhaseKeys $r.Previous}
@@ -311,7 +377,7 @@ function Undo-Attach{
         Copy-Item -LiteralPath "$folder\PhaseAudio.dll.log" -Destination "$records\engine.log"
     }
     # This script's own copy goes last, so an interrupted undo can be repeated.
-    foreach($file in @("$folder\PhaseAudio.dll")+$logs+"$folder\Attach.ps1"){
+    foreach($file in @("$folder\PhaseAudio.dll")+$spare+$logs+"$folder\Attach.ps1"){
         if(Test-Path -LiteralPath $file){
             try{[IO.File]::Delete($file)}
             catch{throw 'Your original effects are back. Windows still holds the engine file. Run Undo again with -RestartAudio.'}
@@ -323,12 +389,147 @@ function Undo-Attach{
     Copy-Item -LiteralPath $record -Destination "$records\last-undo.json"
     if(Test-Path -LiteralPath "$record.new"){[IO.File]::Delete("$record.new")}
     [IO.File]::Delete($record)
+    if($Forget){
+        foreach($file in 'last-undo.json','engine.log'){[IO.File]::Delete("$records\$file")}
+        # Not if anyone else put something there.
+        if(!@(Get-ChildItem -LiteralPath $records -Force)){[IO.Directory]::Delete($records,$false)}
+    }
+    $kept
     $changes
     if($changes){"PASS ${names}: Phase removed."}
     else{"PASS ${names}: original effects restored and Phase removed."}
 }
 
-if(!$test -and $Stage -in 'Attach','Add','Undo'){
+function Test-Engine{
+    (Test-Path -LiteralPath "$folder\PhaseAudio.dll" -PathType Leaf) -and (Test-Key "$class\InprocServer32") -and (Test-Key $effect)
+}
+function Update-Engine{
+    # Windows keeps the running engine open but lets it be renamed. The next audio restart loads the new one.
+    $new,$old=$spare
+    $hash=(Get-FileHash -LiteralPath $Engine -Algorithm SHA256).Hash
+    if((Get-FileHash -LiteralPath "$folder\PhaseAudio.dll" -Algorithm SHA256).Hash -eq $hash){return $false}
+    Copy-Item -LiteralPath $Engine -Destination $new
+    if((Get-FileHash -LiteralPath $new -Algorithm SHA256).Hash -ne $hash){throw 'Engine copy differs'}
+    if(Test-Path -LiteralPath $old){[IO.File]::Delete($old)}
+    [IO.File]::Move("$folder\PhaseAudio.dll",$old)
+    try{[IO.File]::Move($new,"$folder\PhaseAudio.dll")}
+    catch{[IO.File]::Move($old,"$folder\PhaseAudio.dll");throw}
+    $true
+}
+function Start-Attach{
+    $p=Get-Plan $Endpoint
+    $fx="$render\$($p.Endpoint)\FxProperties"
+    Protect-Records
+    if(Test-Path -LiteralPath $record){Assert-Trusted $record}
+    Write-Record ([pscustomobject]@{Schema=5;Allowed=Get-Allowed;Previous='';Outputs=@($p)})
+    try{
+        Step 'record' {}
+        Step 'keys' {
+            # First use of restore semantics, while the sound is still untouched.
+            [PhaseTrial.Keys]::Create(!$test,"$fx\$phase")
+            [PhaseTrial.Keys]::Create(!$test,"$fx\$phase\User")
+        }
+        Step 'files' {
+            [IO.Directory]::CreateDirectory($folder)|Out-Null
+            Copy-Item -LiteralPath $p.Engine -Destination "$folder\PhaseAudio.dll"
+            if((Get-FileHash -LiteralPath "$folder\PhaseAudio.dll" -Algorithm SHA256).Hash -ne $p.Hash){throw 'Engine copy differs'}
+            if($PSCommandPath -ne "$folder\Attach.ps1"){Copy-Item -LiteralPath $PSCommandPath -Destination "$folder\Attach.ps1"}
+            foreach($log in $logs){
+                [IO.File]::WriteAllText($log,'')
+                $acl=Get-Acl -LiteralPath $log
+                foreach($sid in 'S-1-5-19',([Security.Principal.NTAccount]'NT SERVICE\Audiosrv').Translate([Security.Principal.SecurityIdentifier]).Value){
+                    $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.SecurityIdentifier]::new($sid),'Modify','Allow'))
+                }
+                Set-Acl -LiteralPath $log -AclObject $acl
+            }
+        }
+        Step 'class' {
+            [PhaseTrial.Keys]::Create(!$test,$class)
+            [PhaseTrial.Keys]::Create(!$test,"$class\InprocServer32")
+            Set-Value $class '' 'Phase Parametric EQ'
+            Set-Value "$class\InprocServer32" '' "$folder\PhaseAudio.dll"
+            Set-Value "$class\InprocServer32" 'ThreadingModel' 'Both'
+            [PhaseTrial.Keys]::Create(!$test,$effect)
+            foreach($v in @(
+                @('FriendlyName','Phase Parametric EQ','String'),@('Copyright','Phase','String'),
+                @('MajorVersion',0,'DWord'),@('MinorVersion',1,'DWord'),@('Flags',15,'DWord'),
+                @('MinInputConnections',1,'DWord'),@('MaxInputConnections',1,'DWord'),
+                @('MinOutputConnections',1,'DWord'),@('MaxOutputConnections',1,'DWord'),
+                @('MaxInstances',-1,'DWord'),@('NumAPOInterfaces',1,'DWord'),
+                @('APOInterface0','{FD7F2B29-24D0-4B5C-B177-592C39F9CA10}','String'))){
+                Set-Value $effect $v[0] $v[1] $v[2]
+            }
+        }
+        # Get-Plan has checked that this was agreed to.
+        Step 'allow' {if(!(Test-Unsigned)){Set-Value $audio 'DisableProtectedAudioDG' 1 'DWord'}}
+        foreach($s in $p.Slots){Step $s.Step {Put-Slot $fx $s 'After'}}
+        Step 'restart' {if($RestartAudio -and $Stage -eq 'Attach'){Restart-Audio}}
+    }catch{
+        $why=$_.Exception.Message
+        if($NoRollback){throw}
+        try{$null=Undo-Attach}catch{throw "Attach failed: $why. Undo also needs attention: $($_.Exception.Message)"}
+        throw "Attach failed and was undone: $why"
+    }
+    "PASS Phase is registered on $($p.Output). Registration only. Undo record: $record"
+}
+function Add-Outputs([bool]$Changed){
+    # A named output must succeed. The rest are covered where they can be.
+    $r=Read-Record
+    if($Endpoint -and $Endpoint -notmatch "^$guid$"){throw 'Name one output by its {GUID}'}
+    # The engine stays registered and in place. Only outputs are added.
+    if(!(Test-Engine)){throw 'An undo is unfinished. Run Undo first.'}
+    $Engine="$folder\PhaseAudio.dll"
+    Protect-Records
+    # The script beside the engine must understand the record before it is written.
+    if($PSCommandPath -ne "$folder\Attach.ps1"){Copy-Item -LiteralPath $PSCommandPath -Destination "$folder\Attach.ps1"}
+    if($r.Previous){
+        if($r.Previous -notin @(Get-Ids $r)){Remove-PhaseKeys $r.Previous}
+        $r.Previous='';Write-Record $r
+    }
+    if($AllowUnsigned -and !(Test-Unsigned)){
+        # Something turned it off since. Keep the first value, from before Phase.
+        if(!$r.Allowed){$r.Allowed=Get-Allowed;Write-Record $r}
+        Set-Value $audio 'DisableProtectedAudioDG' 1 'DWord'
+        $Changed=$true
+    }
+    $others=@(Read-Key $render {param($k) $k.GetSubKeyNames()}) | Where-Object {$_ -ne $Endpoint -and !(Test-Calls $_)}
+    $added=@();$failed=''
+    foreach($id in @($Endpoint | Where-Object {$_})+@($others)){
+        $fx="$render\$id\FxProperties"
+        $was=$r.Outputs | Where-Object {$_.Endpoint -eq $id}
+        if($was -and (Read-Value $fx "$fxSet,5") -eq $phase){continue}
+        $p=$null
+        try{
+            # A driver update took Phase off this output. Set it up again from what is there now.
+            if($was){Remove-Output $r $was}
+            $p=Get-Plan $id $r
+            # Recorded before anything changes, so Undo covers a crash at any step.
+            $r.Outputs=@($r.Outputs)+$p
+            Step 'record' {Write-Record $r}
+            Step 'keys' {
+                [PhaseTrial.Keys]::Create(!$test,"$fx\$phase")
+                [PhaseTrial.Keys]::Create(!$test,"$fx\$phase\User")
+            }
+            foreach($s in $p.Slots){Step $s.Step {Put-Slot $fx $s 'After'}}
+            $added+=$p.Output
+        }catch{
+            $why=$_.Exception.Message
+            # A pretend crash stops everything. An output that can't take Phase never does.
+            if($NoRollback -and $why -like 'Injected*'){throw}
+            if($p){
+                try{Remove-Output $r $p}
+                catch{throw "Adding $($p.Output) failed: $why. Going back also needs attention: $($_.Exception.Message)"}
+            }
+            if($id -eq $Endpoint){$failed=$why}
+            "SKIPPED $(Read-Value "$render\$id\Properties" '{a45c254e-df1c-4efd-8020-67d146a850e0},2') ${id}: $why"
+        }
+    }
+    if(($added -or $Changed) -and $RestartAudio){Restart-Audio}
+    if($failed){throw "That output was not added and is unchanged: $failed"}
+    "PASS Phase added to $($added.Count) outputs: $($added -join ', '). On $($r.Outputs.Count) in all. Registration only. Undo record: $record"
+}
+
+if(!$test -and $Stage -in 'Setup','Attach','Add','Undo'){
     $me=[Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
     if(!$me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){throw 'Run this from an elevated shell'}
 }
@@ -346,106 +547,29 @@ switch($Stage){
         "Engine: $($p.Engine) ($($p.Hash.Substring(0,12)))"
         'PASS ready. Nothing was changed.'
     }
-    'Attach'{
-        $p=Get-Plan $Endpoint
-        $fx="$render\$($p.Endpoint)\FxProperties"
-        [IO.Directory]::CreateDirectory($records)|Out-Null
-        Write-Record ([pscustomobject]@{Schema=4;Previous='';Outputs=@($p)})
+    'Attach'{Start-Attach}
+    'Add'{Add-Outputs $false}
+    'Setup'{
+        $changed=$false;$fresh=$false
+        if(Test-Path -LiteralPath $record){
+            if(Test-Engine){$changed=Update-Engine}
+            else{Undo-Attach}
+        }
+        if(!(Test-Path -LiteralPath $record)){
+            Start-Attach
+            $changed=$fresh=$true
+        }
         try{
-            Step 'record' {}
-            Step 'keys' {
-                # First use of restore semantics, while the sound is still untouched.
-                [PhaseTrial.Keys]::Create(!$test,"$fx\$phase")
-                [PhaseTrial.Keys]::Create(!$test,"$fx\$phase\User")
-            }
-            Step 'files' {
-                [IO.Directory]::CreateDirectory($folder)|Out-Null
-                Copy-Item -LiteralPath $p.Engine -Destination "$folder\PhaseAudio.dll"
-                if((Get-FileHash -LiteralPath "$folder\PhaseAudio.dll" -Algorithm SHA256).Hash -ne $p.Hash){throw 'Engine copy differs'}
-                if($PSCommandPath -ne "$folder\Attach.ps1"){Copy-Item -LiteralPath $PSCommandPath -Destination "$folder\Attach.ps1"}
-                foreach($log in $logs){
-                    [IO.File]::WriteAllText($log,'')
-                    $acl=Get-Acl -LiteralPath $log
-                    foreach($sid in 'S-1-5-19',([Security.Principal.NTAccount]'NT SERVICE\Audiosrv').Translate([Security.Principal.SecurityIdentifier]).Value){
-                        $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.SecurityIdentifier]::new($sid),'Modify','Allow'))
-                    }
-                    Set-Acl -LiteralPath $log -AclObject $acl
-                }
-            }
-            Step 'class' {
-                [PhaseTrial.Keys]::Create(!$test,$class)
-                [PhaseTrial.Keys]::Create(!$test,"$class\InprocServer32")
-                Set-Value $class '' 'Phase Parametric EQ'
-                Set-Value "$class\InprocServer32" '' "$folder\PhaseAudio.dll"
-                Set-Value "$class\InprocServer32" 'ThreadingModel' 'Both'
-                [PhaseTrial.Keys]::Create(!$test,$effect)
-                foreach($v in @(
-                    @('FriendlyName','Phase Parametric EQ','String'),@('Copyright','Phase','String'),
-                    @('MajorVersion',0,'DWord'),@('MinorVersion',1,'DWord'),@('Flags',15,'DWord'),
-                    @('MinInputConnections',1,'DWord'),@('MaxInputConnections',1,'DWord'),
-                    @('MinOutputConnections',1,'DWord'),@('MaxOutputConnections',1,'DWord'),
-                    @('MaxInstances',-1,'DWord'),@('NumAPOInterfaces',1,'DWord'),
-                    @('APOInterface0','{FD7F2B29-24D0-4B5C-B177-592C39F9CA10}','String'))){
-                    Set-Value $effect $v[0] $v[1] $v[2]
-                }
-            }
-            foreach($s in $p.Slots){Step $s.Step {Put-Slot $fx $s 'After'}}
-            if($RestartAudio){Restart-Audio}
+            # One break in the sound, after every output is ready.
+            Step 'finish' {Add-Outputs $changed}
         }catch{
             $why=$_.Exception.Message
-            if($NoRollback){throw}
-            try{$undone=Undo-Attach}catch{throw "Attach failed: $why. Undo also needs attention: $($_.Exception.Message)"}
-            throw "Attach failed and was undone: $why"
+            if($NoRollback -or !$fresh){throw}
+            try{$null=Undo-Attach}catch{throw "Setup failed: $why. Undo also needs attention: $($_.Exception.Message)"}
+            throw "Setup failed and was undone: $why"
         }
-        "PASS Phase is registered on $($p.Output). Registration only. Undo record: $record"
-    }
-    'Add'{
-        # A named output must succeed. The rest are covered where they can be.
-        $r=Read-Record
-        if($Endpoint -and $Endpoint -notmatch "^$guid$"){throw 'Name one output by its {GUID}'}
-        # The engine stays registered and in place. Only outputs are added.
-        $Engine="$folder\PhaseAudio.dll"
-        if(!(Test-Path -LiteralPath $Engine) -or !(Test-Key "$class\InprocServer32") -or !(Test-Key $effect)){throw 'An undo is unfinished. Run Undo first.'}
-        # The script beside the engine must understand the record before it is written.
-        if($PSCommandPath -ne "$folder\Attach.ps1"){Copy-Item -LiteralPath $PSCommandPath -Destination "$folder\Attach.ps1"}
-        if($r.Previous){
-            if($r.Previous -notin @(Get-Ids $r)){Remove-PhaseKeys $r.Previous}
-            $r.Previous='';Write-Record $r
-        }
-        $others=@(Read-Key $render {param($k) $k.GetSubKeyNames()}) | Where-Object {$_ -ne $Endpoint -and !(Test-Calls $_)}
-        $added=@();$failed=''
-        foreach($id in @($Endpoint | Where-Object {$_})+@($others)){
-            $fx="$render\$id\FxProperties"
-            $was=$r.Outputs | Where-Object {$_.Endpoint -eq $id}
-            if($was -and (Read-Value $fx "$fxSet,5") -eq $phase){continue}
-            $p=$null
-            try{
-                # A driver update took Phase off this output. Set it up again from what is there now.
-                if($was){Remove-Output $r $was}
-                $p=Get-Plan $id $r
-                # Recorded before anything changes, so Undo covers a crash at any step.
-                $r.Outputs=@($r.Outputs)+$p
-                Step 'record' {Write-Record $r}
-                Step 'keys' {
-                    [PhaseTrial.Keys]::Create(!$test,"$fx\$phase")
-                    [PhaseTrial.Keys]::Create(!$test,"$fx\$phase\User")
-                }
-                foreach($s in $p.Slots){Step $s.Step {Put-Slot $fx $s 'After'}}
-                $added+=$p.Output
-            }catch{
-                $why=$_.Exception.Message
-                if($NoRollback){throw}
-                if($p){
-                    try{Remove-Output $r $p}
-                    catch{throw "Adding $($p.Output) failed: $why. Going back also needs attention: $($_.Exception.Message)"}
-                }
-                if($id -eq $Endpoint){$failed=$why}
-                "SKIPPED $(Read-Value "$render\$id\Properties" '{a45c254e-df1c-4efd-8020-67d146a850e0},2') ${id}: $why"
-            }
-        }
-        if($added -and $RestartAudio){Restart-Audio}
-        if($failed){throw "That output was not added and is unchanged: $failed"}
-        "PASS Phase added to $($added.Count) outputs: $($added -join ', '). On $($r.Outputs.Count) in all. Registration only. Undo record: $record"
+        # Undo removes it if Windows has not let go yet.
+        if(Test-Path -LiteralPath $spare[1]){try{[IO.File]::Delete($spare[1])}catch{}}
     }
     'Undo'{Undo-Attach}
     'Status'{

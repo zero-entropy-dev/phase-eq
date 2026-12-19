@@ -111,6 +111,7 @@ struct Job {
     Devices found;
     wchar_t why[TextMax];
     bool ok,ready,playing;
+    bool allow,update; // Needs the Windows setting changed. Already set up, with an older engine.
     int code;
 };
 bool askPerson(App& app,const wchar_t* text,const wchar_t* yes);
@@ -837,6 +838,13 @@ struct App {
         HANDLE t=CreateThread(nullptr,0,work,j,0,nullptr);
         if(t)CloseHandle(t);else {job=nullptr;locked=false;free(j);}
     }
+    // The installer opens the window this way. Offer the one step that still needs the person.
+    void welcome() {
+        if(!editor.id[0] || (editor.linked && !pc->stale()))return;
+        Device d;
+        copy(d.id,editor.id);copy(d.name,editor.device);
+        start(Job::SetUp,&d);
+    }
     static DWORD WINAPI work(void* p) {
         Job& j=*(Job*)p;
         System& pc=*j.app->pc;
@@ -847,15 +855,18 @@ struct App {
             case Job::Play:j.playing=pc.play(j.device.id);break;
             case Job::Restore:j.code=pc.restore();break;
             case Job::SetUp:
-                if(pc.refusal(j.device.id,j.why) || !SendMessageW(window,WM_JOBASK,0,LPARAM(&j)))break;
-                j.ok=pc.add(j.device.id);
+                j.update=pc.on(j.device.id);
+                j.allow=!pc.accepts();
+                if((!j.update && pc.refusal(j.device.id,j.why)) || !SendMessageW(window,WM_JOBASK,0,LPARAM(&j)))break;
+                j.ok=pc.add(j.device.id,j.allow);
+                if(j.update)j.code=pc.stale();
                 // Trust where Windows says Phase is, not what the setup reported.
                 j.ready=pc.on(j.device.id);
                 // Windows audio has just restarted. Bluetooth can need a few seconds.
                 for(int i=0;j.ready && i<40;++i) {
                     BYTE data[BytesMax];
                     unsigned size;
-                    if(pc.read(j.device.id,data,size)){j.playing=pc.play(j.device.id);break;}
+                    if(pc.read(j.device.id,data,size)){j.playing=j.update || pc.play(j.device.id);break;}
                     Sleep(250);
                 }
                 break;
@@ -865,14 +876,18 @@ struct App {
         return 0;
     }
     bool confirmSetUp(const Job& j) {
-        wchar_t text[640];
-        swprintf(text,640,L"Set up Phase on %ls and your other devices?\n\nSound will stop for a moment and Windows will ask for permission.\n\n"
+        wchar_t text[1200];
+        if(j.update)copy(text,L"Update Phase’s sound engine?\n\nSound will stop for a moment and Windows will ask for permission. Your sounds are kept.");
+        else swprintf(text,1200,L"Set up Phase on %ls and your other devices?\n\nSound will stop for a moment and Windows will ask for permission. "
             L"This is needed once. After that, switching is one click.",j.device.name);
-        if(!ask(*this,text,L"Set up"))return false;
+        if(j.allow)wcscat(text,L"\n\nThis also changes a Windows safety setting. Windows normally blocks sound effects without a paid certificate, "
+            L"and Phase EQ is free, so it doesn’t have one. Windows will then allow them from any app on this PC, not only Phase.\n\n"
+            L"Removing Phase changes the setting back, unless another app needs it.");
+        if(!ask(*this,text,j.allow?(j.update?L"Allow and update":L"Allow and set up"):j.update?L"Update":L"Set up"))return false;
         editor.saveDraft();
         KillTimer(window,ApplyTimer);
         locked=true;
-        editor.say(L"Setting up your devices…");
+        editor.say(j.update?L"Updating the sound engine…":L"Setting up your devices…");
         refresh();
         return true;
     }
@@ -897,7 +912,11 @@ struct App {
                 break;
             case Job::SetUp:
                 if(j.why[0])swprintf(text,TextMax,L"Can’t use Phase on %ls. %ls",j.device.name,j.why);
-                else if(!went || (!j.ready && !j.ok))copy(text,L"Nothing changed.");
+                else if(!went || (!j.ok && (j.update || !j.ready)))copy(text,L"Nothing changed.");
+                else if(j.update) {
+                    editor.show(j.device.id);
+                    copy(text,j.code?L"Couldn’t update the sound engine.":L"The sound engine is up to date.");
+                }
                 else if(!j.ready)swprintf(text,TextMax,L"Setup failed. %ls is unchanged.",j.device.name);
                 else if(!editor.show(j.device.id))swprintf(text,TextMax,L"%ls is set up. It will show here once it reconnects.",j.device.name);
                 else {
@@ -1185,11 +1204,44 @@ struct App {
         return true;
     }
 };
-bool askPerson(App& app,const wchar_t* text,const wchar_t*) {
+// The first paragraph is the question. The button says what it does.
+bool question(HWND owner,const wchar_t* text,const wchar_t* yes) {
+    wchar_t first[TextMax];
+    const wchar_t* rest=wcsstr(text,L"\n\n");
+    const size_t n=rest?size_t(rest-text):wcslen(text);
+    if(n>=TextMax)return false;
+    memcpy(first,text,n*sizeof(wchar_t));first[n]=0;
+    const TASKDIALOG_BUTTON go={1000,yes};
+    TASKDIALOGCONFIG c={};
+    c.cbSize=sizeof c;c.hwndParent=owner;c.hInstance=GetModuleHandleW(nullptr);
+    c.dwFlags=TDF_ALLOW_DIALOG_CANCELLATION|TDF_POSITION_RELATIVE_TO_WINDOW|TDF_SIZE_TO_CONTENT;
+    c.dwCommonButtons=TDCBF_CANCEL_BUTTON;
+    c.pszWindowTitle=L"Phase EQ";c.pszMainInstruction=first;c.pszContent=rest?rest+2:nullptr;
+    c.cButtons=1;c.pButtons=&go;c.nDefaultButton=1000;
+    int answer=0;
+    if(FAILED(TaskDialogIndirect(&c,&answer,nullptr,nullptr)))return MessageBoxW(owner,text,L"Phase EQ",MB_OKCANCEL)==IDOK;
+    return answer==1000;
+}
+bool askPerson(App& app,const wchar_t* text,const wchar_t* yes) {
     app.menuOpen=true; // The window keeps still behind the question.
-    const int answer=MessageBoxW(app.window,text,L"Phase EQ",MB_OKCANCEL|MB_ICONQUESTION);
+    const bool answer=question(app.window,text,yes);
     app.menuOpen=false;
-    return answer==IDOK;
+    return answer;
+}
+// The uninstaller runs this first, then checks for itself that the engine is gone.
+[[maybe_unused]] int removal(bool quiet) {
+    if(HWND open=FindWindowW(L"PhaseEQNative",nullptr)) {
+        DWORD id=0;
+        GetWindowThreadProcessId(open,&id);
+        HANDLE p=OpenProcess(SYNCHRONIZE,FALSE,id);
+        PostMessageW(open,WM_CLOSE,0,0);
+        if(p){WaitForSingleObject(p,10000);CloseHandle(p);}
+    }
+    if(!Windows::installed())return 0;
+    if(!quiet && !question(nullptr,L"Put your original sound back and remove Phase EQ?\n\n"
+        L"Sound will stop for a moment and Windows will ask for permission. Your saved sounds are kept.",L"Remove"))return 1;
+    Windows pc;
+    return pc.undo(true);
 }
 }
 #include "access.h"
@@ -1198,6 +1250,13 @@ bool askPerson(App& app,const wchar_t* text,const wchar_t*) {
 #include "apptest.h"
 #else
 int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int show) {
+    int count=0;
+    wchar_t** words=CommandLineToArgvW(GetCommandLineW(),&count);
+    const auto word=[&](int i){return words && i<count?words[i]:L"";};
+    // Both run by themselves, without a window. The first has administrator rights.
+    if(!wcscmp(word(1),L"--setup"))return setUp(word(2),!wcscmp(word(3),L"--allow-unsigned"));
+    if(!wcscmp(word(1),L"--remove"))return removal(!wcscmp(word(2),L"2")); // Windows Installer's number for silent.
+    const bool welcome=!wcscmp(word(1),L"--welcome");
     CreateMutexW(nullptr,FALSE,L"Local\\PhaseEqualiserNative");
     if(GetLastError()==ERROR_ALREADY_EXISTS) {
         if(HWND open=FindWindowW(L"PhaseEQNative",nullptr)){if(IsIconic(open))ShowWindow(open,SW_RESTORE);SetForegroundWindow(open);return 0;}
@@ -1209,6 +1268,7 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int show) {
         return 1;
     }
     ShowWindow(app.window,show);
+    if(welcome)app.welcome();
     MSG message;
     while(GetMessageW(&message,nullptr,0,0)>0){TranslateMessage(&message);DispatchMessageW(&message);}
     return int(message.wParam);

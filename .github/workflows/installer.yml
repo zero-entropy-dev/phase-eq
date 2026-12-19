@@ -1,0 +1,59 @@
+# Builds both installers, then installs, sets up, removes and uninstalls them for real.
+# GitHub throws each machine away afterwards.
+name: Installer
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { machine: windows-latest, zig: x86_64, hash: 3a0ed1e8799a2f8ce2a6e6290a9ff22e6906f8227865911fb7ddedc3cc14cb0c, x64: true, name: x64 }
+          - { machine: windows-11-arm, zig: aarch64, hash: b926465f8872bf983422257cd9ec248bb2b270996fbe8d57872cca13b56fc370, x64: false, name: arm64 }
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.machine }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Get the compiler and headers, and check their fingerprints
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Get-Pinned([string]$Url, [string]$To, [string]$Hash) {
+            Invoke-WebRequest $Url -OutFile $To -MaximumRetryCount 3 -RetryIntervalSec 5
+            if ((Get-FileHash $To -Algorithm SHA256).Hash -ne $Hash) { throw "$Url has changed" }
+          }
+          $zig = 'zig-${{ matrix.zig }}-windows-0.15.2'
+          $headers = New-Item -ItemType Directory "$env:RUNNER_TEMP\headers"
+          Get-Pinned "https://ziglang.org/download/0.15.2/$zig.zip" "$env:RUNNER_TEMP\zig.zip" '${{ matrix.hash }}'
+          Expand-Archive "$env:RUNNER_TEMP\zig.zip" $env:RUNNER_TEMP
+          $um = 'https://raw.githubusercontent.com/microsoft/win32metadata/f1ccbb0019072335b0142cc6d140127d203d034a/generation/WinSDK/RecompiledIdlHeaders/um'
+          Get-Pinned "$um/audioenginebaseapo.h" "$headers\audioenginebaseapo.h" 1859398a91a4498f23ad1e06755f9520138308268f4ac4927a3526c3de1d6382
+          Get-Pinned "$um/audiomediatype.h" "$headers\audiomediatype.h" 20d550d6fe21fed26bee3e1313791b859984cef0bd7d1a143a1acf92fa9481cc
+          Get-Pinned "$um/audioengineextensionapo.h" "$headers\audioengineextensionapo.h" 24b0be3cbb2eed42ca0f88fa72e5de8bb10fec71bba3fbfcb86ae79d9d56e129
+          Get-Pinned "$um/mmdeviceapi.h" "$headers\mmdeviceapi.h" 45b2c41bcb8ae5da0c4b36571da78d9b318ee6a72bfc5775a8c82fdd9cec68e3
+          "ZIG=$env:RUNNER_TEMP\$zig\zig.exe" >> $env:GITHUB_ENV
+          "HEADERS=$headers" >> $env:GITHUB_ENV
+      - name: Build and test the editor
+        run: ./native/Check.ps1 -Compiler $env:ZIG -Headers $env:HEADERS -X64:$${{ matrix.x64 }}
+      - name: Rehearse setup and undo in both PowerShells
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $engine = Resolve-Path "bin/native${{ matrix.x64 && '-x64' || '' }}/parts/PhaseAudio.dll"
+          ./audio/TestAttach.ps1 -Engine $engine
+          $env:PSModulePath = $null
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File audio/TestAttach.ps1 -Engine $engine
+          if ($LASTEXITCODE) { throw 'Windows PowerShell rehearsal failed' }
+      - name: Make the installer
+        run: ./native/Package.ps1 -X64:$${{ matrix.x64 }}
+      - name: Install, set up, remove and uninstall for real
+        run: ./native/TestInstall.ps1 -X64:$${{ matrix.x64 }}

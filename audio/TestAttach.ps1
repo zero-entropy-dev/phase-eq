@@ -379,6 +379,109 @@ try{
     Drop $fx "$set,5";Drop $fx $modes
     $original=@(Dump)
     Rehearse 'Empty slot' ($steps+'modes','stream') $default
+
+    # What the installed app runs, on a PC that never had an unsigned effect.
+    $setting='DisableProtectedAudioDG'
+    Put "$root\Render\$id2" 'DeviceState' 8 'DWord'
+    Put "$root\Render\$id2\Properties" '{a45c254e-df1c-4efd-8020-67d146a850e0},2' 'Test headphones'
+    Put $fx2 "$set,7" $maker
+    # Anyone may have made the folder first, and left it open to everyone.
+    [IO.Directory]::CreateDirectory("$temp\records")|Out-Null
+    $null=& "$env:windir\System32\icacls.exe" "$temp\records" /grant '*S-1-1-0:(OI)(CI)F'
+    if($LASTEXITCODE){throw 'Could not open the test folder'}
+    $null=Run Setup @{AllowUnsigned=$true}
+    $me=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    foreach($path in "$temp\records","$temp\records\undo.json"){
+        foreach($rule in (Get-Acl -LiteralPath $path).GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])){
+            if($rule.IdentityReference.Value -notin 'S-1-5-32-544','S-1-5-18',$me -and $rule.FileSystemRights -ne 'ReadAndExecute, Synchronize'){
+                throw "Others can change ${path}: $($rule.IdentityReference) $($rule.FileSystemRights)"
+            }
+        }
+    }
+    $null=Run Undo @{Forget=$true}
+    'PASS only administrators can change the undo record'
+    foreach($before in $null,0,1){
+        $label="Setting $(if($null -eq $before){'missing'}else{$before})"
+        Drop "$root\Audio" $setting
+        if($null -ne $before){Put "$root\Audio" $setting $before 'DWord'}
+        $original=@(Dump)
+        if($before -ne 1){
+            Refuses '*does not accept unsigned*' {Run Setup};Same "$label without consent"
+            Refuses '*does not accept unsigned*' {Run Plan};Same "$label plan"
+        }
+        $null=Run Plan @{AllowUnsigned=$true};Same "$label plan with consent"
+        $null=Run Setup @{AllowUnsigned=$true}
+        if((Value "$root\Audio" $setting) -ne 1 -or (Held) -ne "$id,$id2"){throw "${label}: setup is incomplete"}
+        $all=@(Dump)
+        $null=Run Setup;Unchanged "${label}: a second setup" $all
+        $null=& "$temp\engine\Attach.ps1" -Stage Undo -Forget -TestRoot $root -TestFolder $temp
+        Same "$label then undo"
+        if(Test-Path -LiteralPath "$temp\records"){throw "${label}: undo left its own notes"}
+    }
+    Drop "$root\Audio" $setting
+    $original=@(Dump)
+    foreach($step in 'record','keys','files','class','allow','modes','stream','restart','finish'){
+        Refuses '*failed and was undone*' {Run Setup @{AllowUnsigned=$true;FailAt=$step}}
+        Same "Setup failure after $step"
+        Refuses 'Injected*' {Run Setup @{AllowUnsigned=$true;FailAt=$step;NoRollback=$true}}
+        $null=Run Undo;Same "Setup crash after $step"
+        Refuses 'Injected*' {Run Setup @{AllowUnsigned=$true;FailAt=$step;NoRollback=$true}}
+        $null=Run Setup @{AllowUnsigned=$true}
+        if((Held) -ne "$id,$id2" -or (Value $fx "$set,5") -ne $phase -or (Value "$root\Audio" $setting) -ne 1){throw "Setup did not recover after $step"}
+        $null=Run Undo;Same "Setup recovery after $step"
+    }
+    'PASS setup asks before allowing unsigned effects, recovers from 9 failures and puts the setting back'
+
+    # Another unsigned effect arrives while Phase is there. A signed one doesn't count.
+    $other='{CCCCCCCC-2222-3333-4444-555555555555}'
+    function Register([string]$Dll){
+        Put "$root\Classes\AudioEngine\AudioProcessingObjects\$other" 'FriendlyName' 'Test effect'
+        Put "$root\Classes\CLSID\$other\InprocServer32" '' $Dll
+    }
+    function Unregister{Clear-Keys "$root\Classes\AudioEngine\AudioProcessingObjects\$other";Clear-Keys "$root\Classes\CLSID\$other"}
+    $null=Run Setup @{AllowUnsigned=$true}
+    Register "$env:windir\System32\kernel32.dll"
+    if("$(Run Undo)" -match 'still accepts'){throw 'A signed effect kept the setting on'}
+    Unregister;Same 'Undo beside a signed effect'
+    $null=Run Setup @{AllowUnsigned=$true}
+    Register $Engine
+    if("$(Run Undo)" -notmatch 'still accepts unsigned effects, because Test effect needs it' -or (Value "$root\Audio" $setting) -ne 1){throw 'Undo broke another effect'}
+    Unregister;Drop "$root\Audio" $setting;Same 'Undo beside an unsigned effect'
+    # Turned off by something else since. A newer choice stays, and undo still knows the first value.
+    $null=Run Setup @{AllowUnsigned=$true}
+    Put "$root\Audio" $setting 0 'DWord'
+    $null=Run Setup @{AllowUnsigned=$true}
+    if((Value "$root\Audio" $setting) -ne 1){throw 'Setup did not turn the setting on again'}
+    $null=Run Undo;Same 'Undo after the setting was turned off and on'
+    $null=Run Setup @{AllowUnsigned=$true}
+    Put "$root\Audio" $setting 0 'DWord'
+    $null=Run Undo
+    if((Value "$root\Audio" $setting) -ne 0){throw 'Undo replaced a newer setting'}
+    Drop "$root\Audio" $setting;Same 'Undo after a newer setting'
+    'PASS undo keeps the setting for another unsigned effect, and never overrides a newer choice'
+
+    # A newer engine replaces one that Windows still has open.
+    $newer="$temp\newer.dll"
+    $null=Run Setup @{AllowUnsigned=$true}
+    Put "$fx\$phase\User" "$phase,2" ([byte[]](1..24)) 'Binary'
+    [IO.File]::WriteAllBytes($newer,[byte[]]([IO.File]::ReadAllBytes($Engine)+[byte[]](1,2,3)))
+    $want=(Get-FileHash -LiteralPath $newer).Hash
+    $all=@(Dump)
+    $hold=[IO.File]::Open("$temp\engine\PhaseAudio.dll",'Open','Read','Read,Delete')
+    try{$null=& "$PSScriptRoot\Attach.ps1" -Stage Setup -Endpoint $id -Engine $newer -TestRoot $root -TestFolder $temp}finally{$hold.Dispose()}
+    if((Get-FileHash -LiteralPath "$temp\engine\PhaseAudio.dll").Hash -ne $want){throw 'The engine was not updated'}
+    Unchanged 'An engine update' $all
+    $null=Run Undo;Same 'Undo after an engine update'
+    # Power went out between the two renames.
+    $null=Run Setup @{AllowUnsigned=$true}
+    [IO.File]::Move("$temp\engine\PhaseAudio.dll","$temp\engine\PhaseAudio.old")
+    $null=Run Setup @{AllowUnsigned=$true}
+    if(!(Test-Path -LiteralPath "$temp\engine\PhaseAudio.dll") -or (Held) -ne "$id,$id2"){throw 'Setup did not repair a missing engine'}
+    $null=Run Undo;Same 'Undo after a repaired engine'
+    'PASS an engine update keeps every sound, and a missing engine is repaired'
+    Clear-Keys "$root\Render\$id2"
+    Put "$root\Audio" $setting 1 'DWord'
+    $original=@(Dump)
     # A driver that arrives while attached keeps its own choices.
     $null=Run Attach
     Put $fx "$set,5" $dolby
@@ -407,7 +510,7 @@ try{
     'PASS works without Equalizer APO on a used, empty or bare output, and 7 unsafe ones are refused'
 }finally{
     Clear-Keys $root
-    foreach($f in 'engine\PhaseAudio.dll','engine\PhaseAudio.dll.log','engine\PhaseAudio.dll.now','engine\Attach.ps1','records\undo.json','records\last-undo.json','records\engine.log','session.log','session.done'){
+    foreach($f in 'newer.dll','engine\PhaseAudio.new','engine\PhaseAudio.old','engine\PhaseAudio.dll','engine\PhaseAudio.dll.log','engine\PhaseAudio.dll.now','engine\Attach.ps1','records\undo.json','records\last-undo.json','records\engine.log','session.log','session.done'){
         if(Test-Path -LiteralPath "$temp\$f"){[IO.File]::Delete("$temp\$f")}
     }
     foreach($d in "$temp\engine","$temp\records",$temp){if(Test-Path -LiteralPath $d){[IO.Directory]::Delete($d,$false)}}

@@ -2,8 +2,8 @@
 #include <mmdeviceapi.h>
 #include <audiopolicy.h>
 #include <propsys.h>
-#include <shellapi.h>
 #include "editor.h"
+#include "setup.h"
 
 // The real PC behind phase::System. Every call opens what it needs afresh, so sleep,
 // a restart of Windows audio or an undo can never leave a stale handle.
@@ -182,27 +182,36 @@ public:
         return false;
     }
     bool removable() override {wchar_t path[MAX_PATH+16];return script(path,false);}
+    bool accepts() override {
+        DWORD value=0,size=sizeof value;
+        return RegGetValueW(HKEY_LOCAL_MACHINE,L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Audio",L"DisableProtectedAudioDG",
+            RRF_RT_REG_DWORD,nullptr,&value,&size)==ERROR_SUCCESS && value==1;
+    }
+    bool stale() override {wchar_t path[MAX_PATH];return engine(path) && !sameFile(path,part(EngineResource));}
     // Ask before anyone sees a permission prompt. This only reads.
     bool refusal(const wchar_t* id,wchar_t (&why)[TextMax]) override {
-        wchar_t path[MAX_PATH+16],quoted[2*MAX_PATH],command[2048],shell[MAX_PATH];
-        if(!script(path,true)){copy(why,L"Phase’s setup on this PC needs an update first.");return true;}
-        size_t n=0;
-        for(const wchar_t* s=path;*s;++s){quoted[n++]=*s;if(*s==L'\'')quoted[n++]=*s;}
-        quoted[n]=0;
-        powershell(shell);
-        swprintf(command,2048,L"\"%ls\" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command \"[Console]::OutputEncoding=[Text.Encoding]::UTF8;"
-            L"try{$null=& '%ls' -Stage Plan -Endpoint '%ls'}catch{$_.Exception.Message;exit 3}\"",shell,quoted,id+17);
+        wchar_t path[MAX_PATH+16],command[4096],extra[2*MAX_PATH+64]=L"";
+        Kit kit;
         copy(why,L"Couldn’t check this device.");
+        if(wcslen(id)<17 || !isGuid(id+17))return true;
+        if(!script(path,true) || !accepts()) {
+            // Not set up yet, so ask the copy that came with this app. Consent comes next.
+            if(!kit.openTemporary())return true;
+            wchar_t inner[2*MAX_PATH+32];
+            wcscpy(path,kit.script);
+            quote(kit.engine,inner);
+            swprintf(extra,2*MAX_PATH+64,L" -Engine '%ls' -AllowUnsigned",inner);
+        }
+        wchar_t quoted[2*MAX_PATH+32];
+        quote(path,quoted);
+        swprintf(command,4096,L"powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command \"[Console]::OutputEncoding=[Text.Encoding]::UTF8;"
+            L"try{$null=& '%ls' -Stage Plan -Endpoint '%ls'%ls}catch{$_.Exception.Message;exit 3}\"",quoted,id+17,extra);
         SECURITY_ATTRIBUTES inherit={sizeof inherit,nullptr,TRUE};
         HANDLE from=nullptr,to=nullptr;
         if(!CreatePipe(&from,&to,&inherit,0))return true;
         SetHandleInformation(from,HANDLE_FLAG_INHERIT,0);
-        // Started from PowerShell 7, the older one would inherit modules it can't load.
-        SetEnvironmentVariableW(L"PSModulePath",nullptr);
-        STARTUPINFOW start={};
-        PROCESS_INFORMATION run={};
-        start.cb=sizeof start;start.dwFlags=STARTF_USESTDHANDLES;start.hStdOutput=start.hStdError=to;
-        const bool started=CreateProcessW(shell,command,nullptr,nullptr,TRUE,CREATE_NO_WINDOW,nullptr,nullptr,&start,&run);
+        PROCESS_INFORMATION process={};
+        const bool started=run(command,to,process);
         CloseHandle(to);
         char said[1024];
         DWORD used=0,got=0,code=1;
@@ -210,7 +219,7 @@ public:
         while(started && ReadFile(from,used<sizeof said-1?said+used:spill,used<sizeof said-1?DWORD(sizeof said-1-used):DWORD(sizeof spill),&got,nullptr) && got)
             if(used<sizeof said-1)used+=got;
         CloseHandle(from);
-        if(started){WaitForSingleObject(run.hProcess,INFINITE);GetExitCodeProcess(run.hProcess,&code);CloseHandle(run.hThread);CloseHandle(run.hProcess);}
+        if(started){WaitForSingleObject(process.hProcess,INFINITE);GetExitCodeProcess(process.hProcess,&code);CloseHandle(process.hThread);CloseHandle(process.hProcess);}
         while(used && (said[used-1]=='\r' || said[used-1]=='\n' || said[used-1]==' '))--used;
         if(code==3 && used) {
             const int m=MultiByteToWideChar(CP_UTF8,0,said,int(used),why,TextMax-1);
@@ -219,20 +228,33 @@ public:
         }
         return code!=0;
     }
-    bool add(const wchar_t* id) override {
+    // The copy beside the engine does this where it can: only administrators can change it.
+    // For a first setup, a newer engine or the Windows setting, this program runs its own.
+    bool add(const wchar_t* id,bool allow) override {
         wchar_t path[MAX_PATH+16],arguments[256];
-        if(!script(path,true))return false;
-        swprintf(arguments,256,L"-Stage Add -Endpoint %ls -RestartAudio",id+17);
+        if(wcslen(id)<17 || !isGuid(id+17))return false;
+        if(script(path,true) && accepts() && !stale()) {
+            swprintf(arguments,256,L"-Stage Add -Endpoint %ls -RestartAudio",id+17);
+            return elevateScript(path,arguments)!=Declined;
+        }
+        if(!GetModuleFileNameW(nullptr,path,MAX_PATH))return false;
+        swprintf(arguments,256,L"--setup %ls%ls",id+17,allow?L" --allow-unsigned":L"");
         return elevate(path,arguments)!=Declined;
     }
-    int restore() override {
+    int restore() override {return undo(false);}
+    int undo(bool forget) {
         wchar_t path[MAX_PATH+16];
         if(!script(path,false))return 2;
-        const DWORD code=elevate(path,L"-Stage Undo -RestartAudio");
+        const DWORD code=elevateScript(path,forget && script(path,true,"$Forget")?L"-Stage Undo -RestartAudio -Forget":L"-Stage Undo -RestartAudio");
         return code==Declined?1:code?2:0;
     }
+    static bool installed() {wchar_t path[MAX_PATH];return engine(path);}
 private:
-    static constexpr DWORD Declined=~0u;
+    template<size_t N> static void quote(const wchar_t* from,wchar_t (&to)[N]) {
+        size_t n=0;
+        for(;*from && n<N-2;++from){to[n++]=*from;if(*from==L'\'')to[n++]=*from;}
+        to[n]=0;
+    }
     static constexpr const wchar_t* Effect=L"{D1407EA2-6804-4A65-99A5-47ED1B2488BC}";
     static constexpr const wchar_t* Render=L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\MMDevices\\Audio\\Render\\";
 
@@ -245,7 +267,7 @@ private:
         return text(L"SOFTWARE\\Classes\\CLSID\\{D1407EA2-6804-4A65-99A5-47ED1B2488BC}\\InprocServer32",nullptr,path) && wcslen(path)<MAX_PATH;
     }
     // Kept beside the engine, where only administrators can change it. Older ones can't add devices.
-    static bool script(wchar_t (&path)[MAX_PATH+16],bool adds) {
+    static bool script(wchar_t (&path)[MAX_PATH+16],bool adds,const char* needs="'Add'") {
         if(!engine(path))return false;
         wchar_t* slash=wcsrchr(path,L'\\');
         if(!slash)return false;
@@ -258,27 +280,15 @@ private:
         const bool ok=all && ReadFile(file,all,size,&got,nullptr);
         CloseHandle(file);
         if(ok)all[got]=0;
-        const bool found=ok && (!adds || strstr(all,"'Add'"));
+        const bool found=ok && (!adds || strstr(all,needs));
         free(all);
         return found;
     }
-    static void powershell(wchar_t (&path)[MAX_PATH]) {
-        GetSystemDirectoryW(path,MAX_PATH-60);
-        wcscat(path,L"\\WindowsPowerShell\\v1.0\\powershell.exe");
-    }
-    static DWORD elevate(const wchar_t* file,const wchar_t* arguments) {
+    static DWORD elevateScript(const wchar_t* file,const wchar_t* arguments) {
         wchar_t shell[MAX_PATH],all[1024];
         powershell(shell);
         swprintf(all,1024,L"-NoProfile -ExecutionPolicy Bypass -File \"%ls\" %ls",file,arguments);
-        SHELLEXECUTEINFOW run={};
-        run.cbSize=sizeof run;run.fMask=SEE_MASK_NOCLOSEPROCESS|SEE_MASK_NOASYNC|SEE_MASK_FLAG_NO_UI;
-        run.lpVerb=L"runas";run.lpFile=shell;run.lpParameters=all;run.nShow=SW_HIDE;
-        if(!ShellExecuteExW(&run) || !run.hProcess)return Declined;
-        DWORD code=1;
-        WaitForSingleObject(run.hProcess,INFINITE);
-        GetExitCodeProcess(run.hProcess,&code);
-        CloseHandle(run.hProcess);
-        return code==Declined?1:code;
+        return elevate(shell,all);
     }
     static bool enumerator(IMMDeviceEnumerator** all) {
         return SUCCEEDED(CoCreateInstance(EnumeratorClass,nullptr,CLSCTX_ALL,__uuidof(IMMDeviceEnumerator),(void**)all));

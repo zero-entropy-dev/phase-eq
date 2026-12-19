@@ -15,7 +15,7 @@ struct Pretend final: System {
     } devices[3];
     int now=0;
     ULONGLONG clock=1000;
-    bool music=true,engineAlive=true,failWrites=false,playFails=false,declined=false,addFails=false,refuse=false,removes=true;
+    bool music=true,engineAlive=true,failWrites=false,playFails=false,declined=false,addFails=false,refuse=false,removes=true,accepting=true,old=false;
     int writes=0,plays=0,adds=0,asked=0;
     void (*during)(Pretend&)=nullptr; // Runs inside setup, to check the window meanwhile.
 
@@ -76,13 +76,16 @@ struct Pretend final: System {
         if(refuse)copy(why,L"Audio enhancements are off for this device.");
         return refuse;
     }
-    bool add(const wchar_t* id) override {
+    bool add(const wchar_t* id,bool allow) override {
         ++adds;
         if(during)during(*this);
         if(declined)return false;
-        if(!addFails)find(id)->ready=true;
+        if(addFails || !(accepting || allow))return true;
+        accepting=true;old=false;find(id)->ready=true;
         return true;
     }
+    bool accepts() override {return accepting;}
+    bool stale() override {return old;}
     int restore() override {
         if(declined)return 1;
         for(One& d:devices){d.ready=false;d.size=0;}
