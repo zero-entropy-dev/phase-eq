@@ -29,7 +29,8 @@ function Dump([string]$Path){
         foreach($n in ($k.GetSubKeyNames() | Sort-Object)){Dump "$Path\$n"}
     }finally{$k.Dispose()}
 }
-function State{Dump "$render\$id";Dump $audio;Dump "SOFTWARE\Classes\CLSID\$phase";Dump "SOFTWARE\Classes\AudioEngine\AudioProcessingObjects"}
+$dropped=$false # Windows may forget the made-up output when its audio restarts.
+function State{if(!$dropped){Dump "$render\$id"};Dump $audio;Dump "SOFTWARE\Classes\CLSID\$phase";Dump "SOFTWARE\Classes\AudioEngine\AudioProcessingObjects"}
 function Same([string]$What,$Was){
     $diff=@(Compare-Object $Was @(State))
     if($diff){$diff | Format-Table -AutoSize | Out-String | Write-Host;throw "$What did not leave Windows as it was"}
@@ -66,6 +67,14 @@ Put "$render\$id" 'DeviceState' 1 'DWord'
 Put "$render\$id\Properties" '{a45c254e-df1c-4efd-8020-67d146a850e0},2' 'Test speakers'
 Put "$render\$id\FxProperties" "$slots,7" '{697DA8EE-64F9-4096-BEBC-7C1C42CC2876}'
 $before=@(State)
+function On-Output{@(Dump "$render\$id\FxProperties") -contains "$slots,5|String|$phase"}
+
+# The real Windows keys first, without restarting audio, so the output is sure to stay.
+$engine=(Resolve-Path "$PSScriptRoot\..\bin\native$(if($X64){'-x64'})\parts\PhaseAudio.dll").Path
+$null=& "$PSScriptRoot\..\audio\Attach.ps1" -Stage Setup -Endpoint $id -Engine $engine -AllowUnsigned
+if(!(On-Output) -or (Value $audio 'DisableProtectedAudioDG') -ne 1){State | Write-Host;throw 'Setup did not reach the output'}
+$null=& "$files\Attach.ps1" -Stage Undo -Forget
+Same 'Setup and undo on the real Windows keys' $before
 
 if((Msi '/i') -ne 0 -or !(Installed)){throw 'The install failed'}
 Same 'Installing the app' $before
@@ -80,7 +89,15 @@ if((Value $audio 'DisableProtectedAudioDG') -ne 1){
 $code=SetUp @('--allow-unsigned')
 if($code){throw "Setup failed ($code)"}
 if((Value $audio 'DisableProtectedAudioDG') -ne 1 -or !(Test-Path -LiteralPath "$files\PhaseAudio.dll")){throw 'Setup is incomplete'}
-if((@(Dump "$render\$id\FxProperties") -match $phase).Count -eq 0){throw 'Phase is not on the output'}
+$planned=@(([IO.File]::ReadAllText("$notes\undo.json") | ConvertFrom-Json).Outputs | Where-Object {$_.Endpoint -eq $id})
+if($planned.Count -ne 1){throw 'The undo record does not list the output'}
+if(!(On-Output)){
+    # Only a missing output is excused. One that stayed must have Phase on it.
+    $left=@(Dump "$render\$id\FxProperties")
+    if($left[0] -notlike '* missing'){Dump "$render\$id" | Write-Host;throw 'Phase is not on the output'}
+    $dropped=$true;$before=@($before | Select-Object -Skip ([array]::IndexOf($before,"[$audio]")))
+    'NOTE Windows forgot the made-up output when its audio restarted'
+}
 if(Test-Path -LiteralPath $kit){throw 'Setup left its own files'}
 foreach($path in $files,$notes,"$notes\undo.json"){
     foreach($rule in (Get-Acl -LiteralPath $path).Access){
