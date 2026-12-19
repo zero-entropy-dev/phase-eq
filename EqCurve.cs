@@ -94,7 +94,7 @@ public sealed class EqCurve:FrameworkElement
     }
     void RefreshSelection()
     {
-        Inspect?.Invoke(selected>=0?$"{points[selected].Hz:N0} Hz    {points[selected].Db:+0.0;-0.0;0.0} dB    Q {points[selected].Q:0.00}":"Use + Band to add a point");
+        Inspect?.Invoke(selected>=0?$"{points[selected].Hz:N0} Hz    {points[selected].Db:+0.0;-0.0;0.0} dB    Q {points[selected].Q:0.00}":"");
         InvalidateVisual();
         SelectionChanged?.Invoke();
     }
@@ -268,6 +268,11 @@ public sealed class EqCurve:FrameworkElement
             dc.DrawLine(i==0?new Pen(B("Rail"),1):grid,new(a.Left,y),new(a.Right,y));
             Label(db.ToString("+0;-0;0"),20,y);
         }
+        Label("loud",20,a.Top+15);
+        Label("quiet",20,a.Bottom-15);
+        Label("Bass",X(70),a.Top+11);
+        Label("Voices",X(710),a.Top+11);
+        Label("Treble",X(7100),a.Top+11);
         dc.PushClip(new RectangleGeometry(new Rect(a.Left-12,a.Top-10,a.Width+24,a.Height+20)));
         Sample();
         StreamGeometry Trace(double[] values)

@@ -608,7 +608,7 @@ int main(int argc,char** argv){
     }
     format.f.dwSamplesPerFrame=2;format.f.dwChannelMask=3;
     puts("PASS rapid edits, last value, reset during transition, mono, 5.1 and 7.1");
-    Profile curve{4,-4.3,{{60,4,.75},{320,-2,1},{3200,1,.9},{10500,3,.6}}};
+    Profile curve{4,-1.,{{60,4,.75},{320,-2,1},{3200,1,.9},{10500,3,.6}}};
     // Load an independent instance from the editor profile, never SetCurve.
     control->Release();config->Release();rt->Release();effect->Release();
     CHECK(factory->CreateInstance(nullptr,BaseId,(void**)&effect)==S_OK);

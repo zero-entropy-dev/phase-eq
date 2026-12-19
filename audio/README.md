@@ -22,4 +22,16 @@ The tests check a 1 kHz adjustment against a higher reference tone. If the whole
 
 The Windows Driver Kit is optional for the offline engine tests. Packaging uses [PackageLab.ps1](PackageLab.ps1) and a WDK tree under `obj/wdk/c`. See the [isolated virtual speaker trial](Guest.md) for the unsigned test packages.
 
-**Keep the device experiments off everyday machines.** `Listen.ps1` and `Attach.ps1` are development tools for a specific existing audio configuration. They can replace system effects, interrupt playback and leave persistent changes. They require administrator approval. Do not weaken Windows audio protection to run them.
+**Keep the device experiments off everyday machines.** `Listen.ps1` and `Attach.ps1` are development tools. They can replace system effects, interrupt playback and leave persistent changes. They require administrator approval. Do not weaken Windows audio protection to run them.
+
+`Attach.ps1` does not need Equalizer APO. It puts Phase in the output's stream effect slot and leaves the maker's later effects alone. If Equalizer APO already runs on that output, Phase takes its place and the maker's last effect returns to its own slot. That slot is emptied if Equalizer APO recorded it as empty. Undo restores the earlier values, or empties a slot that was empty. [TestAttach.ps1](TestAttach.ps1) rehearses both cases on a made-up output.
+
+`-Stage Attach` starts with one output. `-Stage Add -RestartAudio` then covers every other output that can take Phase, connected or not, with one break in the sound. It skips the hands-free half of Bluetooth headsets. Name one with `-Endpoint` if it must succeed. An output that fails is put back and the others carry on. One undo record lists every output and is written before each one changes, so Undo recovers a crash at any step. Switching outputs afterwards changes no setup. The editor runs only the copy of this script beside the engine, where administrators alone can change it. Adding has registered Phase on several real outputs of one ARM64 laptop, all previously set up with Equalizer APO. **Undoing several real outputs has not been tried.**
+
+**Setup without Equalizer APO has not been tried on a real device.**
+
+Setup refuses an output, without changing it, when:
+
+- Windows does not already accept unsigned audio effects, or enhancements are off.
+- The output chains several effects per slot, uses only the older effect slots or has no effect settings.
+- Equalizer APO is only partly set up there, or did not record the maker's last effect.

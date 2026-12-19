@@ -61,13 +61,13 @@ public partial class MainWindow
         {
             Curve.SelectBand(index);
             var band=Curve.Bands[index];
-            Add("Remove band",$"{band.Hz:0.##} Hz",Curve.RemoveSelected);
-            Add("Reset gain","Double-click",()=>Curve.ReplaceSelected(band with {Db=0}),band.Db!=0);
-            Add("Reset width","Q 1",()=>Curve.ReplaceSelected(band with {Q=1}),band.Q!=1);
+            Add("Remove dot",$"{band.Hz:0.##} Hz",Curve.RemoveSelected);
+            Add("Reset loudness","Double-click",()=>Curve.ReplaceSelected(band with {Db=0}),band.Db!=0);
+            Add("Reset sharpness","Q 1",()=>Curve.ReplaceSelected(band with {Q=1}),band.Q!=1);
         }
         else
         {
-            Add("Add band",frequency is {} hz?$"{hz:0.#} Hz":"Largest gap",()=>Curve.AddBand(frequency),EqAdd.IsEnabled);
+            Add("Add dot",frequency is {} hz?$"{hz:0.#} Hz":"Largest gap",()=>Curve.AddBand(frequency),EqAdd.IsEnabled);
             Add("Save As…","Ctrl+Shift+S",()=>EqSaveAs(this,new()));
             Add("Copy filters","",()=>CopyEq(this,new()));
         }
@@ -76,15 +76,9 @@ public partial class MainWindow
     {
         link=null;
         EqSettings? active=null;
-        if(!EqOffline && WindowsOutput.Find() is {} native)
+        if(!EqOffline && WindowsOutput.Find(pickedOutput) is {} native)
         {
-            // Phase and Equalizer APO never share an output, even if this read fails.
-            var library=new EqLibrary(Local.Root,native.Drafts);
-            EqSettings? last=null;
-            try{last=library.Restore()?.Current;}catch(Exception){ /* StartEditor reports it. */ }
-            try{active=native.Read(last);link=native;}
-            catch(Exception){ /* Leave an unknown curve alone. */ }
-            StartEditor(library,active,true);
+            OpenNative(native,new EqLibrary(Local.Root,native.Drafts));
             return;
         }
         if(!EqOffline)
@@ -98,6 +92,17 @@ public partial class MainWindow
             catch(Exception){ /* Leave unknown APO configurations alone. */ }
         }
         StartEditor(new EqLibrary(EqOffline?Path.Combine(AppContext.BaseDirectory,"eq-test-data"):Local.Root),active,!EqOffline);
+    }
+    string? pickedOutput=null; // Set by the output picker, for this window only.
+    void OpenNative(WindowsOutput native,EqLibrary library)
+    {
+        // Phase and Equalizer APO never share an output, even if this read fails.
+        link=null;
+        EqSettings? last=null,active=null;
+        try{last=library.Restore()?.Current;}catch(Exception){ /* StartEditor reports it. */ }
+        try{active=native.Read(last);link=native;}
+        catch(Exception){ /* Leave an unknown curve alone. */ }
+        StartEditor(library,active,true);
     }
     void StartEditor(EqLibrary source,EqSettings? active,bool restore,EqDraft? verifiedDraft=null)
     {
@@ -114,6 +119,9 @@ public partial class MainWindow
             try
             {
                 draft=verifiedDraft??curves.Restore();
+                // Windows stores the volume, not who chose it. The draft remembers.
+                if(draft!=null && active!=null && active.Gain==draft.Current.Gain &&
+                    active.Bands.SequenceEqual(draft.Current.Bands))active=draft.Current;
                 // Never attach a name to an unrelated live curve or a newer save from the other editor.
                 if(draft!=null && (active==null || active.Same(draft.Current)))
                 {
@@ -151,6 +159,8 @@ public partial class MainWindow
         watch.IsEnabled=link is WindowsOutput;
         EqStatus();
         TrimLabel();
+        // Bring a curve from an older version up to the volume shown here.
+        if(link?.Outdated==true)WriteEq(Curve.Settings);
         Curve.Focus();
     }
     partial void SwapHistory();
@@ -199,10 +209,10 @@ public partial class MainWindow
     }
     void ShowTrim()
     {
-        EqTrim.Content=$"Preamp  {Curve.Preamp??autoTrim:+0.0;-0.0;0.0} dB";
+        EqTrim.Content=$"Volume  {Curve.Preamp??autoTrim:+0.0;-0.0;0.0} dB";
         EqTrim.SetResourceReference(ForegroundProperty,Curve.Preamp==null?"Soft":Curve.Preamp>autoTrim?"EqBypass":"Second");
-        EqTrim.ToolTip=Curve.Preamp==null?"Automatic preamp · Click to adjust":
-            Curve.Preamp>autoTrim?"Manual preamp · Possible clipping":"Manual preamp · Click to adjust";
+        EqTrim.ToolTip=Curve.Preamp==null?"Overall volume (preamp). Set automatically. Click to change.":
+            Curve.Preamp>autoTrim?"Overall volume (preamp). This may distort.":"Overall volume (preamp). Set by you. Click to change.";
     }
     void EditEq()
     {
@@ -243,21 +253,22 @@ public partial class MainWindow
         bool shaped=Curve.Settings.Shaped;
         SideA.Tag=isB?null:"current";
         SideB.Tag=isB?"current":null;
-        SideA.ToolTip="Compare curve A  ·  Ctrl+1";
-        SideB.ToolTip=other==null?"Copy A to B and edit independently  ·  Ctrl+2":"Compare curve B  ·  Ctrl+2";
-        EqSwitch.Visibility=link!=null && (active || shaped || bypassed)?Visibility.Visible:Visibility.Collapsed;
+        SideA.ToolTip="Hear version A  ·  Ctrl+1";
+        SideB.ToolTip=other==null?"Make a second version to compare. It starts as a copy of A  ·  Ctrl+2":"Hear version B  ·  Ctrl+2";
+        EqSwitch.Visibility=link!=null?Visibility.Visible:Visibility.Collapsed;
+        EqSwitch.IsEnabled=active || shaped || bypassed; // Flat leaves nothing to switch off.
         EqSwitch.IsChecked=active;
         EqState.Visibility=link==null?Visibility.Visible:Visibility.Collapsed;
-        EqState.Text=rejectedAt!=null?"Output unavailable":link==null?"Preview only":"";
-        EqDetail.Text=rejectedAt!=null?$"Write failed · Last selection {rejectedAt}. Reopen EQ to reconnect.":
-            lost!=null?$"Phase is no longer on {lost}. Reopen EQ to reconnect.":
-            link==null?"Copy filters to use this curve elsewhere.":
+        EqState.Text=rejectedAt!=null?"Not connected":link==null?"Preview only":"";
+        EqDetail.Text=rejectedAt!=null?$"Couldn’t save version {rejectedAt}. Close and reopen Phase EQ to reconnect.":
+            lost!=null?$"Phase is no longer on {lost}. Close and reopen Phase EQ to reconnect.":
+            link==null?"This is a preview. It isn’t changing your sound.":
             unwritten?"Waiting for Equalizer APO to accept the change.":
             link.Describe(Side,bypassed || shaped) is {} text?text:
             link.IsNative?active?$"Native · {Side} written · Audio unverified":bypassed?"Native · Bypassed":"Native · Flat":
-            !active && (shaped || bypassed)?"Bypassed · Click power to resume.":
-            !active?"Edits go to Equalizer APO on its configured outputs.":
-            $"{Side} saved to Equalizer APO · Stays on after closing";
+            !active && (shaped || bypassed)?"EQ is off. You’re hearing the original sound.":
+            !active?"No changes yet. Edits go to Equalizer APO on its own devices.":
+            "Saved to Equalizer APO. It stays on after you close this window.";
         EqCopy.Visibility=link==null?Visibility.Visible:Visibility.Collapsed;
     }
     // Equalizer APO reads each edit as it lands, which can briefly block the next one.
@@ -343,7 +354,7 @@ public partial class MainWindow
             if(Keyboard.Modifiers.HasFlag(ModifierKeys.Control) && e.Key is Key.S or Key.O)TrimPanel.Close(true);
             else return true;
         }
-        if(e.Key==Key.B && Keyboard.Modifiers==ModifierKeys.None && EqSwitch.IsVisible && Keyboard.FocusedElement is not TextBox)
+        if(e.Key==Key.B && Keyboard.Modifiers==ModifierKeys.None && EqSwitch.IsVisible && EqSwitch.IsEnabled && Keyboard.FocusedElement is not TextBox)
         {
             if(!e.IsRepeat)ToggleEq(this,e);
             return e.Handled=true;

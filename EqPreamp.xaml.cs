@@ -33,8 +33,8 @@ public partial class EqPreamp:UserControl
         ValueBox.Tag=ValueBox.Text;
         Auto.SetResourceReference(ForegroundProperty,value==null?"Second":"Soft");
         Auto.SetResourceReference(BackgroundProperty,value==null?"Select":"Base");
-        Detail.Text=value==null?"Auto · Follows the EQ curve":
-            value>automatic?$"May clip · Auto recommends {automatic:0.0} dB":$"Manual · Auto is {automatic:0.0} dB";
+        Detail.Text=value==null?"Phase turns this down only when you boost by more than 3 dB.":
+            value>automatic?$"Louder than Auto, so it may distort. Auto would use {automatic:0.0} dB.":$"Set by you. Auto would use {automatic:0.0} dB.";
         Detail.SetResourceReference(ForegroundProperty,value>automatic?"EqBypass":"Soft");
         updating=false;
     }

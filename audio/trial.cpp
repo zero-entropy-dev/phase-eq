@@ -312,7 +312,8 @@ struct Capture {
                 if(!(flags&AUDCLNT_BUFFERFLAGS_SILENT)){
                     memcpy(wav+used,data,bytes);
                     for(size_t i=0;!heard && i<bytes/4;i++){
-                        float s;memcpy(&s,data+i*4,4);heard=fabs(s)>1e-5;
+                        // An idle app can leave one 16-bit step (3e-5) on a silent output.
+                        float s;memcpy(&s,data+i*4,4);heard=fabs(s)>1e-4;
                     }
                 }
                 used+=bytes;

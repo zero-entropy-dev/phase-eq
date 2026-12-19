@@ -1,6 +1,6 @@
 <Window x:Class="Phase.MainWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:p="clr-namespace:Phase"
- Title="Phase EQ" Width="820" Height="496" MinWidth="570" MinHeight="407" WindowStartupLocation="CenterScreen"
- Background="#101419" Foreground="#F3F5FF" FontFamily="Consolas" FontSize="12" UseLayoutRounding="True" TextOptions.TextFormattingMode="Display" PreviewKeyDown="Keys">
+ Title="Phase EQ" Width="820" Height="560" MinWidth="570" MinHeight="460" WindowStartupLocation="CenterScreen"
+ Background="#101419" Foreground="#F3F5FF" FontFamily="Segoe UI" FontSize="13" UseLayoutRounding="True" TextOptions.TextFormattingMode="Display" PreviewKeyDown="Keys">
  <Window.Resources>
   <SolidColorBrush x:Key="Warning" Color="#EEC28A"/>
   <SolidColorBrush x:Key="EqBypass" Color="#FF907A"/>
@@ -57,77 +57,113 @@
    <Style.Triggers><Trigger Property="IsKeyboardFocused" Value="True"><Setter Property="BorderBrush" Value="{StaticResource Second}"/></Trigger></Style.Triggers>
   </Style>
   <Style x:Key="Unit" TargetType="TextBlock"><Setter Property="Margin" Value="5,0,9,0"/><Setter Property="Foreground" Value="{StaticResource Soft}"/><Setter Property="VerticalAlignment" Value="Center"/></Style>
+  <Style x:Key="DeviceRow" TargetType="Button">
+   <Setter Property="Foreground" Value="{StaticResource Ink}"/><Setter Property="Cursor" Value="Hand"/><Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+    <Border x:Name="Row" CornerRadius="5" Padding="10,8" Background="Transparent" BorderBrush="Transparent" BorderThickness="1"><ContentPresenter VerticalAlignment="Center"/></Border>
+    <ControlTemplate.Triggers>
+     <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Row" Property="Background" Value="{StaticResource Hot}"/></Trigger>
+     <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Row" Property="BorderBrush" Value="{StaticResource Accent}"/></Trigger>
+     <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Row" Property="Opacity" Value=".45"/></Trigger>
+    </ControlTemplate.Triggers>
+   </ControlTemplate></Setter.Value></Setter>
+  </Style>
+  <Style x:Key="Field" TargetType="TextBlock"><Setter Property="Margin" Value="1,0,0,2"/><Setter Property="FontSize" Value="12"/><Setter Property="Foreground" Value="{StaticResource Soft}"/></Style>
  </Window.Resources>
  <Grid x:Name="EqPanel" Background="{Binding Background, RelativeSource={RelativeSource AncestorType=Window}}" Margin="16,10,16,10">
   <Grid.Resources><ResourceDictionary Source="EqControls.xaml"/></Grid.Resources>
-  <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-  <DockPanel Margin="0,0,0,10">
+  <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+  <!-- Which device, and is it on? -->
+  <DockPanel Height="32" Margin="0,0,0,10">
    <ToggleButton x:Name="EqSwitch" Style="{StaticResource EqPower}" Click="ToggleEq" DockPanel.Dock="Right"/>
-   <Button x:Name="EqCopy" Margin="12,0,0,0" Click="CopyEq" DockPanel.Dock="Right" Content="Copy filters"/>
-   <StackPanel x:Name="OutputInfo" DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="6,0,0,0">
-    <Button x:Name="EqTrim" Style="{StaticResource PreampButton}" HorizontalAlignment="Right" VerticalAlignment="Center" Click="OpenTrim"/>
-    <TextBlock x:Name="EqState" Margin="10,0,0,0" HorizontalAlignment="Right" VerticalAlignment="Center" Foreground="{StaticResource Warning}"/>
-   </StackPanel>
+   <Button x:Name="EqCopy" Margin="12,0,0,0" Click="CopyEq" DockPanel.Dock="Right" Content="Copy filters" ToolTip="Copy these settings as Equalizer APO text"/>
+   <TextBlock x:Name="EqState" DockPanel.Dock="Right" Margin="10,0,0,0" VerticalAlignment="Center" Foreground="{StaticResource Warning}"/>
+   <Button x:Name="OutputsButton" Click="ShowOutputs" HorizontalAlignment="Left" Margin="0" Padding="11,0" ToolTip="Choose which device Phase changes">
+    <DockPanel>
+     <TextBlock Text="Device" Foreground="{StaticResource Soft}" Margin="0,0,9,0"/>
+     <Path DockPanel.Dock="Right" Data="M0 0 L4 4 8 0" Stroke="{StaticResource Second}" StrokeThickness="1.4" VerticalAlignment="Center" Margin="12,1,0,0"/>
+     <TextBlock x:Name="OutputName" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+    </DockPanel>
+   </Button>
+  </DockPanel>
+  <DockPanel Grid.Row="1" Margin="0,0,0,8">
+   <Button x:Name="EqTrim" Style="{StaticResource PreampButton}" Margin="6,0,0,0" DockPanel.Dock="Right" VerticalAlignment="Center" Click="OpenTrim"/>
    <p:EqBar x:Name="Bar"/>
   </DockPanel>
-  <p:EqCurve Grid.Row="1" x:Name="Curve" Focusable="True" AutomationProperties.Name="Frequency response"/>
-  <DockPanel Grid.Row="2" Margin="0,10,0,10" Height="32">
-   <Button x:Name="EqAdd" Content="+ Band" DockPanel.Dock="Right" Padding="7,4" Margin="2,0,0,0" Click="AddEqBand" Foreground="{StaticResource Second}"/>
+  <DockPanel Grid.Row="2" Margin="2,0,2,6">
+   <TextBlock x:Name="EqReadout" DockPanel.Dock="Right" Margin="12,0,0,0" Foreground="{StaticResource Accent}"/>
+   <TextBlock x:Name="Guide" Text="Drag a dot up to make it louder, or down to make it quieter." TextTrimming="CharacterEllipsis"/>
+  </DockPanel>
+  <p:EqCurve Grid.Row="3" x:Name="Curve" Focusable="True" AutomationProperties.Name="Frequency response"/>
+  <DockPanel Grid.Row="4" Margin="0,8,0,10" Height="48">
+   <Button x:Name="EqAdd" Content="+ Add dot" DockPanel.Dock="Right" Padding="9,0" Margin="2,0,0,0" Height="30" VerticalAlignment="Bottom" Click="AddEqBand" Foreground="{StaticResource Second}"/>
    <Grid>
-   <TextBlock x:Name="Hint" Text="Use + Band to add a point" Foreground="{StaticResource Second}" VerticalAlignment="Center" HorizontalAlignment="Center"/>
+   <TextBlock x:Name="Hint" Text="Press + Add dot to start." Foreground="{StaticResource Second}" VerticalAlignment="Center" HorizontalAlignment="Center"/>
    <DockPanel x:Name="BandEditor">
-    <Button Content="‹" FontFamily="Segoe UI" Click="SelectBand" Padding="10,2" AutomationProperties.Name="Previous band" FontSize="19"/>
-    <TextBlock x:Name="BandCount" FontSize="13" Margin="2,0,5,0" MinWidth="52" TextAlignment="Center" VerticalAlignment="Center" FontFamily="Consolas" Foreground="{StaticResource Second}"/>
-    <Button Content="›" FontFamily="Segoe UI" Click="SelectBand" Padding="10,2" AutomationProperties.Name="Next band" FontSize="19"/>
-    <Button x:Name="RemoveButton" Content="Remove" Click="Remove" DockPanel.Dock="Right" Margin="0" Background="Transparent" Foreground="{StaticResource Soft}"/>
-    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
-     <TextBox x:Name="Frequency" AutomationProperties.Name="Frequency"/><TextBlock Text="Hz" Style="{StaticResource Unit}"/>
-     <TextBox x:Name="Gain" AutomationProperties.Name="Gain"/><TextBlock Text="dB" Style="{StaticResource Unit}"/>
-     <TextBox x:Name="Quality" AutomationProperties.Name="Q"/><TextBlock Text="Q" Style="{StaticResource Unit}"/>
+    <Button Content="‹" Click="SelectBand" Padding="10,0" Height="30" VerticalAlignment="Bottom" AutomationProperties.Name="Previous dot" ToolTip="Previous dot" FontSize="19"/>
+    <TextBlock x:Name="BandCount" Margin="3,0,5,6" TextAlignment="Center" VerticalAlignment="Bottom" Foreground="{StaticResource Second}"/>
+    <Button Content="›" Click="SelectBand" Padding="10,0" Height="30" VerticalAlignment="Bottom" AutomationProperties.Name="Next dot" ToolTip="Next dot" FontSize="19"/>
+    <Button x:Name="RemoveButton" Content="Remove" Click="Remove" DockPanel.Dock="Right" Margin="0" Height="30" VerticalAlignment="Bottom" ToolTip="Remove this dot" Background="Transparent" Foreground="{StaticResource Soft}"/>
+    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Bottom">
+     <StackPanel ToolTip="Which sounds this dot changes. Low is bass, high is treble. You can also hold Alt and drag the dot sideways.">
+      <TextBlock Text="Pitch" Style="{StaticResource Field}"/>
+      <StackPanel Orientation="Horizontal"><TextBox x:Name="Frequency" AutomationProperties.Name="Pitch (frequency)"/><TextBlock Text="Hz" Style="{StaticResource Unit}"/></StackPanel>
+     </StackPanel>
+     <StackPanel ToolTip="Above 0 is louder, below 0 is quieter. You can also drag the dot up or down. Hold Shift for small steps.">
+      <TextBlock Text="Loudness" Style="{StaticResource Field}"/>
+      <StackPanel Orientation="Horizontal"><TextBox x:Name="Gain" AutomationProperties.Name="Loudness (gain)"/><TextBlock Text="dB" Style="{StaticResource Unit}"/></StackPanel>
+     </StackPanel>
+     <StackPanel ToolTip="Higher changes a narrower slice of the sound. You can also scroll over the dot.">
+      <TextBlock Text="Sharpness" Style="{StaticResource Field}"/>
+      <StackPanel Orientation="Horizontal"><TextBox x:Name="Quality" AutomationProperties.Name="Sharpness (Q)"/><TextBlock Text="Q" Style="{StaticResource Unit}"/></StackPanel>
+     </StackPanel>
     </StackPanel>
    </DockPanel>
    </Grid>
   </DockPanel>
-  <Border Grid.Row="3" BorderThickness="0,1,0,0" BorderBrush="{StaticResource Line}" Padding="0,8,0,0">
-   <Grid>
-    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-    <Border Background="{DynamicResource Base}" CornerRadius="6" Padding="2" Margin="0,0,12,0" VerticalAlignment="Center">
+  <Border Grid.Row="5" BorderThickness="0,1,0,0" BorderBrush="{StaticResource Line}" Padding="0,8,0,0">
+   <DockPanel>
+    <TextBlock Text="Compare" VerticalAlignment="Center" Foreground="{StaticResource Soft}" Margin="2,0,8,0"/>
+    <Border Background="{DynamicResource Base}" CornerRadius="6" Padding="2" Margin="0,0,14,0" VerticalAlignment="Center">
      <StackPanel Orientation="Horizontal">
       <Button x:Name="SideA" Content="A" Style="{StaticResource CompareSide}" Click="CompareEq"/>
       <Button x:Name="SideB" Content="B" Style="{StaticResource CompareSide}" Click="CompareEq"/>
      </StackPanel>
     </Border>
-    <DockPanel Grid.Column="1">
-     <Button x:Name="OutputsButton" Content="Outputs" Click="ShowOutputs" DockPanel.Dock="Left" Padding="7,4" Margin="0,0,10,0" VerticalAlignment="Center" Foreground="{StaticResource Second}"/>
-     <Button x:Name="EqRestore" DockPanel.Dock="Right" Content="Restore original" Visibility="Collapsed" Click="RestoreOriginal" Background="Transparent" Foreground="{StaticResource Soft}" FontSize="12" Padding="8,4" Margin="8,0,0,0" VerticalAlignment="Center" ToolTip="Take Phase off this output and put your original sound back"/>
-     <TextBlock VerticalAlignment="Center" x:Name="EqDetail" Foreground="{StaticResource Soft}" TextWrapping="Wrap" FontSize="12"/>
-    </DockPanel>
-    <TextBlock x:Name="EqReadout" TextWrapping="Wrap" Grid.Column="2" Margin="12,0,0,0" Foreground="{StaticResource Accent}" FontFamily="Consolas" VerticalAlignment="Center" FontSize="12"/>
-   </Grid>
+    <TextBlock x:Name="EqDetail" VerticalAlignment="Center" Foreground="{StaticResource Soft}" TextWrapping="Wrap"/>
+   </DockPanel>
   </Border>
-  <p:EqPreamp x:Name="TrimPanel" Grid.RowSpan="4"/>
-  <p:EqShelf x:Name="Shelf" Grid.RowSpan="4"/>
-  <Grid x:Name="OutputsLayer" Grid.RowSpan="4" Visibility="Collapsed" Background="Transparent"
-        MouseDown="DismissOutputs" KeyboardNavigation.TabNavigation="Cycle">
-   <Border x:Name="OutputsCard" HorizontalAlignment="Left" VerticalAlignment="Bottom" Margin="82,0,0,42"
+  <p:EqPreamp x:Name="TrimPanel" Grid.RowSpan="6"/>
+  <p:EqShelf x:Name="Shelf" Grid.RowSpan="6"/>
+  <Grid x:Name="OutputsLayer" Grid.RowSpan="6" Visibility="Collapsed" Background="Transparent"
+        MouseDown="DismissOutputs" Focusable="True" FocusVisualStyle="{x:Null}" KeyboardNavigation.TabNavigation="Cycle">
+   <Border x:Name="OutputsCard" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="0,38,0,0"
            Background="{StaticResource Panel}" BorderBrush="{StaticResource Rail}" BorderThickness="1"
-           Width="336" CornerRadius="8" Padding="14,10">
+           MinWidth="270" MaxWidth="420" CornerRadius="8" Padding="5" KeyboardNavigation.DirectionalNavigation="Cycle">
     <DockPanel>
-     <DockPanel DockPanel.Dock="Top" Margin="0,0,0,6">
-      <Button x:Name="CloseOutputs" DockPanel.Dock="Right" Content="×" AutomationProperties.Name="Close outputs" Click="HideOutputs" Padding="7,1" FontSize="16"/>
-      <TextBlock Text="Playback outputs" VerticalAlignment="Center" Foreground="{StaticResource Ink}" FontWeight="SemiBold"/>
-     </DockPanel>
-     <TextBlock x:Name="OutputNote" DockPanel.Dock="Bottom" TextWrapping="Wrap" Foreground="{StaticResource Soft}" Margin="0,8,0,2"/>
-     <ScrollViewer MaxHeight="180" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-      <ItemsControl x:Name="OutputRows">
+     <StackPanel x:Name="RestoreArea" DockPanel.Dock="Bottom" Visibility="Collapsed">
+      <Border Height="1" Background="{StaticResource Rail}" Opacity=".6" Margin="8,5"/>
+      <Button x:Name="EqRestore" Style="{StaticResource DeviceRow}" Click="RestoreOriginal" ToolTip="Put the original sound back on every device">
+       <TextBlock Text="Remove Phase…" Margin="23,0,0,0" Foreground="{StaticResource Soft}"/>
+      </Button>
+     </StackPanel>
+     <TextBlock x:Name="OutputNote" DockPanel.Dock="Bottom" TextWrapping="Wrap" Margin="10,6">
+      <TextBlock.Style><Style TargetType="TextBlock">
+       <Setter Property="Foreground" Value="{StaticResource Soft}"/>
+       <Style.Triggers><Trigger Property="Text" Value=""><Setter Property="Visibility" Value="Collapsed"/></Trigger></Style.Triggers>
+      </Style></TextBlock.Style>
+     </TextBlock>
+     <ScrollViewer MaxHeight="220" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+      <ItemsControl x:Name="OutputRows" Focusable="False">
        <ItemsControl.ItemTemplate>
         <DataTemplate>
-         <Border BorderBrush="{StaticResource Rail}" BorderThickness="0,1,0,0" Padding="0,8">
-          <StackPanel>
-           <TextBlock Text="{Binding Name}" TextWrapping="Wrap" Foreground="{StaticResource Ink}" FontFamily="Segoe UI" FontSize="13"/>
-           <TextBlock x:Name="DeviceStatus" Text="{Binding Status}" TextWrapping="Wrap" Foreground="{StaticResource Second}" Margin="0,3,0,0"/>
-          </StackPanel>
-         </Border>
+         <Button x:Name="PickOutput" Style="{StaticResource DeviceRow}" Click="PickOutput" AutomationProperties.Name="{Binding ActionName}">
+          <DockPanel>
+           <Path x:Name="Tick" Data="M0 4.5 L4 8.5 L11 0.5" Width="11" Stroke="{StaticResource Second}" StrokeThickness="1.8" VerticalAlignment="Center" Margin="0,0,12,0" Visibility="Hidden"/>
+           <TextBlock Text="{Binding Name}" TextWrapping="Wrap"/>
+          </DockPanel>
+         </Button>
+         <DataTemplate.Triggers><DataTrigger Binding="{Binding Editing}" Value="True"><Setter TargetName="Tick" Property="Visibility" Value="Visible"/></DataTrigger></DataTemplate.Triggers>
         </DataTemplate>
        </ItemsControl.ItemTemplate>
       </ItemsControl>

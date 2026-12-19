@@ -1,10 +1,13 @@
-# Puts the Phase engine in Equalizer APO's place on one named output, and back.
-# It stays there, across restarts, until Undo. A copy of this script sits beside
-# the engine so undo never depends on the app or this folder.
-# Plan and Status only read. Attach and Undo need an elevated shell.
+# Puts the Phase engine on Windows outputs, and back. Equalizer APO is optional.
+# Where it already runs on an output, Phase takes its place. It stays there,
+# across restarts, until Undo. A copy of this script sits beside the engine so
+# undo never depends on the app or this folder.
+# Attach starts with one output. Add then covers every other output that can take
+# Phase, connected or not, with one break in the sound. Switching needs no setup.
+# Plan and Status only read. Attach, Add and Undo need an elevated shell.
 # Runs in Windows PowerShell 5.1 and PowerShell 7, so undo never needs an install.
 param(
-    [Parameter(Mandatory)][ValidateSet('Plan','Attach','Undo','Status')][string]$Stage,
+    [Parameter(Mandatory)][ValidateSet('Plan','Attach','Add','Undo','Status')][string]$Stage,
     [string]$Endpoint,
     [string]$Engine,
     [switch]$RestartAudio,
@@ -20,17 +23,22 @@ $phase='{D1407EA2-6804-4A65-99A5-47ED1B2488BC}'
 $apoStream='{EACD2258-FCAC-4FF4-B36D-419E924A6D79}'
 $apoLast='{EC1CC9CE-FAED-4822-828A-82A81A6F018F}'
 $fxSet='{d04e05a6-594b-4fb6-a80d-01af5eed7d1d}'
+# The kinds of stream each slot serves, and the ordinary kind.
+$modeSet='{d3993a3f-99c2-4402-b5ec-a92a0367664b}'
+$defaultMode='{C18E2F7E-933D-4965-B7D1-1EEF228D2AF3}'
 $test=[bool]$TestRoot
 if($test -ne [bool]$TestFolder){throw 'A test needs both its key and its folder'}
 if(!$test -and ($FailAt -or $NoRollback)){throw 'Fault injection is for tests only'}
 if($test){
     $hive=[Microsoft.Win32.Registry]::CurrentUser
     $render="$TestRoot\Render";$classes="$TestRoot\Classes";$apoKeys="$TestRoot\Child APOs"
+    $audio="$TestRoot\Audio"
     $folder="$TestFolder\engine";$records="$TestFolder\records"
 }else{
     $hive=[Microsoft.Win32.Registry]::LocalMachine
     $render='SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Render'
     $classes='SOFTWARE\Classes';$apoKeys='SOFTWARE\EqualizerAPO\Child APOs'
+    $audio='SOFTWARE\Microsoft\Windows\CurrentVersion\Audio'
     $folder="$env:ProgramFiles\Phase EQ";$records="$env:ProgramData\Phase EQ"
 }
 # The engine writes to these only if they already exist.
@@ -109,6 +117,16 @@ function Set-Value([string]$Path,[string]$Name,$Value,[string]$Kind='String'){
         $key.Flush()
     }finally{$key.Dispose()}
 }
+function Remove-Value([string]$Path,[string]$Name){
+    $rights=[Security.AccessControl.RegistryRights]'ReadKey,SetValue'
+    $key=$hive.OpenSubKey($Path,[Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree,$rights)
+    if(!$key){throw "Missing key $Path"}
+    try{
+        $key.DeleteValue($Name,$false)
+        if($key.GetValueNames() -contains $Name){throw "Windows did not remove $Name"}
+        $key.Flush()
+    }finally{$key.Dispose()}
+}
 function Get-Snapshot([string]$Id){
     # Effect slots and key names. Vendor apps may rewrite their own stored values.
     @(Read-Key "$render\$Id\FxProperties" {
@@ -121,31 +139,134 @@ function Get-Snapshot([string]$Id){
         foreach($n in ($k.GetSubKeyNames() | Sort-Object)){"key $n"}
     })
 }
-function Get-Plan([string]$Id){
+function Read-Record{
+    if(!(Test-Path -LiteralPath $record -PathType Leaf)){throw 'No undo record. Nothing was attached by this tool.'}
+    $r=[IO.File]::ReadAllText($record) | ConvertFrom-Json
+    # Schemas 1 to 3 held one output. Schema 3 could also name the output Phase had
+    # just left, whose keys may still need removing. Schema 4 lists every output.
+    if($r.Schema -in 1,2,3){
+        $r=[pscustomobject]@{
+            Schema=4;Previous=$(if($r.PSObject.Properties['Previous']){[string]$r.Previous}else{''})
+            Outputs=@([pscustomobject]@{Endpoint=$r.Endpoint;Output=$r.Output;Slots=@($r.Slots);Snapshot=@($r.Snapshot)})
+        }
+    }elseif($r.Schema -ne 4){throw 'Unreadable undo record'}
+    $r.Outputs=@($r.Outputs)
+    foreach($id in @(Get-Ids $r)+@($r.Previous | Where-Object {$_})){if($id -notmatch "^$guid$"){throw 'Unreadable undo record'}}
+    $r
+}
+function Get-Ids($Set){@($Set.Outputs | ForEach-Object {$_.Endpoint})}
+function Write-Record($Value){
+    # Replace the only record in one go. A power cut must never leave half of one.
+    [IO.File]::WriteAllText("$record.new",($Value | ConvertTo-Json -Depth 8))
+    if(Test-Path -LiteralPath $record){[IO.File]::Replace("$record.new",$record,[NullString]::Value)}
+    else{[IO.File]::Move("$record.new",$record)}
+}
+function Put-Slot([string]$Fx,$Slot,[string]$Side){
+    $value=$Slot.$Side
+    if($null -eq $value){Remove-Value $Fx $Slot.Name}
+    elseif($Slot.Name -like "$modeSet,*"){Set-Value $Fx $Slot.Name ([string[]]@($value)) 'MultiString'}
+    else{Set-Value $Fx $Slot.Name $value}
+}
+function Get-Held([string]$Fx,$Slots){
+    # The slots still as Phase left them, stream first. Without Phase in the stream
+    # slot, something newer set this output up. A driver update can do that. Its
+    # choices stay. Pairing again can remove an output altogether.
+    if(!(Test-Key $Fx)){return}
+    $all=@($Slots)
+    $stream=$all[$all.Count-1]
+    if((Read-Value $Fx $stream.Name) -notin $stream.After,$stream.Before){return}
+    for($i=$all.Count-1;$i -ge 0;$i--){
+        if((@(Read-Value $Fx $all[$i].Name) -join ';') -eq [string]$all[$i].After){$all[$i]}
+    }
+}
+function Remove-PhaseKeys([string]$Id){
+    $own="$render\$Id\FxProperties\$phase"
+    foreach($key in "$own\User","$own\Default","$own\Volatile",$own){
+        if(Test-Key $key){[PhaseTrial.Keys]::Delete(!$test,$key)}
+    }
+}
+function Test-PhaseSlot([string]$Id){[bool](@(Get-Snapshot $Id) -match "^\{d04e05a6.*$phase")}
+function Test-Calls([string]$Id){
+    # A Bluetooth headset's hands-free half (111E) only carries calls.
+    $p="$render\$Id\Properties"
+    "$(Read-Value $p '{b3f8fa53-0004-438e-9003-51a46e139bfc},39') $(Read-Value $p '{b3f8fa53-0004-438e-9003-51a46e139bfc},2')" -match '\{0000111E-|BTHHFENUM'
+}
+function Remove-Output($Set,$Output){
+    # Give one output back its own effects. The others keep playing. Not $Record:
+    # names ignore case, and that would hide the path of the record.
+    $fx="$render\$($Output.Endpoint)\FxProperties"
+    foreach($s in @(Get-Held $fx $Output.Slots)){Put-Slot $fx $s 'Before'}
+    if(Test-PhaseSlot $Output.Endpoint){throw 'Phase is still in an effect slot'}
+    Remove-PhaseKeys $Output.Endpoint
+    $Set.Outputs=@($Set.Outputs | Where-Object {$_.Endpoint -ne $Output.Endpoint})
+    Write-Record $Set
+}
+function Show-Changes($Was){
+    # Nothing of Phase is left there. Report newer changes, never revert them.
+    if(!(Test-Key "$render\$($Was.Endpoint)\FxProperties")){"NOTE Windows no longer has $($Was.Output)";return}
+    $diff=@(Compare-Object @($Was.Snapshot) @(Get-Snapshot $Was.Endpoint))
+    if($diff){
+        "NOTE newer settings by Windows or another tool were kept:"
+        $diff | ForEach-Object {"  $($_.SideIndicator) $($_.InputObject)"}
+    }
+}
+function Get-Plan([string]$Id,$Set){
     if($Id -notmatch "^$guid$"){throw 'Name one output by its {GUID}'}
     $fx="$render\$Id\FxProperties"
-    if((Read-Value "$render\$Id" 'DeviceState') -ne 1){throw 'That output is not active'}
-    if(Test-Path -LiteralPath $record){throw 'Phase is already attached, or an undo is unfinished. Run Undo first.'}
-    if((Test-Key $class) -or (Test-Key $effect) -or (Test-Key "$fx\$phase") -or (Test-Path -LiteralPath $folder)){
-        throw 'Phase leftovers exist without an undo record. Inspect them first.'
+    # Active, or for Add also absent (4) or unplugged (8). Never disabled or hidden.
+    if((Read-Value "$render\$Id" 'DeviceState') -notin $(if($Set){1,4,8}else{1})){throw 'That output is not active'}
+    if($Set){
+        if((Test-Key "$fx\$phase") -and $Id -notin @(Get-Ids $Set) -and $Id -ne $Set.Previous){throw 'Phase leftovers exist on that output. Inspect them first.'}
+    }else{
+        if(Test-Path -LiteralPath $record){throw 'Phase is already attached, or an undo is unfinished. Run Undo first.'}
+        if((Test-Key $class) -or (Test-Key $effect) -or (Test-Key "$fx\$phase") -or (Test-Path -LiteralPath $folder)){
+            throw 'Phase leftovers exist without an undo record. Inspect them first.'
+        }
     }
+    if(!(Test-Key $fx)){throw 'Windows has no effect settings for this output. Not supported.'}
     $names=@(Read-Key $fx {param($k) $k.GetValueNames()})
     if($names -match ([regex]::Escape($fxSet)+',(13|14|15)$')){throw 'This output chains several effects per slot. Not supported.'}
     if((Read-Value $fx '{1da5d803-d492-4edd-8c23-e0c0ffee7f0e},5')){throw 'Audio enhancements are off for this output'}
-    if((Read-Value $fx "$fxSet,5") -ne $apoStream -or (Read-Value $fx "$fxSet,7") -ne $apoLast){
-        throw 'Equalizer APO is not in both expected slots. Nothing to swap safely.'
+    $stream=Read-Value $fx "$fxSet,5"
+    $slots=@()
+    $used=@($names | Where-Object {$_ -like "$fxSet,*"} | ForEach-Object {Read-Value $fx $_})
+    if($used -contains $phase){throw 'Phase is in an effect slot without an undo record. Inspect it first.'}
+    if($used -contains $apoStream -or $used -contains $apoLast){
+        # APO puts its second half in slot 7, or in 6 where the maker keeps 7.
+        $last=@(6,7 | Where-Object {(Read-Value $fx "$fxSet,$_") -eq $apoLast})
+        if($stream -ne $apoStream -or $last.Count -ne 1){
+            throw 'Equalizer APO is not in both expected slots. Nothing to swap safely.'
+        }
+        $last="$fxSet,$($last[0])"
+        # APO wraps the maker's last effect, which may protect the speaker. Put that
+        # exact effect back directly. Empty the slot only if APO recorded that it
+        # was empty (!VALUE). Never guess.
+        $maker=Read-Value "$apoKeys\$Id" $last
+        if($maker -ceq '!VALUE'){$maker=$null}
+        elseif($maker -notmatch "^$guid$"){throw "Equalizer APO did not record the maker's last effect"}
+        elseif(!(Test-Key "$classes\AudioEngine\AudioProcessingObjects\$maker") -and $names -notcontains "$maker,100"){
+            throw "The maker's last effect is no longer registered"
+        }
+        $skipped=Read-Value "$apoKeys\$Id" "$fxSet,5"
+        $slots+=[pscustomobject]@{Step='last';Name=$last;Before=$apoLast;After=$maker}
+    }else{
+        # Only the stream slot changes. The maker's later effects, which may
+        # protect the speaker, stay exactly where they are.
+        if($null -ne $stream -and ($stream -isnot [string] -or $stream -notmatch "^$guid$")){throw 'Unknown value in the stream effect slot'}
+        # Older drivers use slots 1 and 2. Windows may ignore those once a newer slot is filled.
+        $old=@(1,2 | Where-Object {$names -contains "$fxSet,$_"})
+        $new=@(5,6,7 | Where-Object {$names -contains "$fxSet,$_"})
+        if($old -and !$new){throw 'This output uses older effect slots. Not supported.'}
+        $skipped=$stream
+        # An empty slot often has no list of the streams it serves. Add the ordinary kind.
+        if($names -notcontains "$modeSet,5"){
+            $slots+=[pscustomobject]@{Step='modes';Name="$modeSet,5";Before=$null;After=$defaultMode}
+        }
     }
-    # APO wraps the maker's last effect, which may protect the speaker. Put that
-    # exact effect back directly. Never leave its slot empty or guess it.
-    $maker=Read-Value "$apoKeys\$Id" "$fxSet,7"
-    if($maker -notmatch "^$guid$"){throw "Equalizer APO did not record the maker's last effect"}
-    if(!(Test-Key "$classes\AudioEngine\AudioProcessingObjects\$maker") -and $names -notcontains "$maker,100"){
-        throw "The maker's last effect is no longer registered"
-    }
-    $skipped=Read-Value "$apoKeys\$Id" "$fxSet,5"
-    if(!$test -and (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Audio').DisableProtectedAudioDG -ne 1){
-        throw 'This PC does not accept unsigned audio effects'
-    }
+    # Always last. Only then does the stream slot start using Phase.
+    $slots+=[pscustomobject]@{Step='stream';Name="$fxSet,5";Before=$stream;After=$phase}
+    # Missing on a PC that never had an unsigned effect. Setup must ask before changing it.
+    if((Read-Value $audio 'DisableProtectedAudioDG') -ne 1){throw 'This PC does not accept unsigned audio effects'}
     $dll=(Resolve-Path -LiteralPath $Engine).ProviderPath
     $bytes=[IO.File]::ReadAllBytes($dll)
     $machine=[BitConverter]::ToUInt16($bytes,4+[BitConverter]::ToInt32($bytes,60))
@@ -154,14 +275,11 @@ function Get-Plan([string]$Id){
     $expected=if($native -eq 'ARM64'){0xAA64}else{0x8664}
     if($machine -ne $expected){throw 'The engine is for a different processor'}
     [pscustomobject]@{
-        Schema=1;Endpoint=$Id
+        Endpoint=$Id
         Output=[string](Read-Value "$render\$Id\Properties" '{a45c254e-df1c-4efd-8020-67d146a850e0},2')
         Engine=$dll;Hash=(Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash
-        # Last slot first. Only then does the stream slot start using Phase.
-        Slots=@(
-            [pscustomobject]@{Name="$fxSet,7";Before=[string](Read-Value $fx "$fxSet,7");After=$maker},
-            [pscustomobject]@{Name="$fxSet,5";Before=[string](Read-Value $fx "$fxSet,5");After=$phase})
-        Skipped=[string]$skipped
+        Slots=$slots
+        Skipped=$(if($skipped -match "^$guid$"){$skipped}else{'nothing'})
         Snapshot=@(Get-Snapshot $Id)
     }
 }
@@ -176,24 +294,17 @@ function Restart-Audio{
     finally{Start-Service AudioEndpointBuilder;Start-Service Audiosrv}
 }
 function Undo-Attach{
-    if(!(Test-Path -LiteralPath $record -PathType Leaf)){throw 'No undo record. Nothing was attached by this tool.'}
-    $r=[IO.File]::ReadAllText($record) | ConvertFrom-Json
-    if($r.Schema -ne 1 -or $r.Endpoint -notmatch "^$guid$"){throw 'Unreadable undo record'}
-    $fx="$render\$($r.Endpoint)\FxProperties"
-    # Sound first. Stop using Phase before anything it needs goes away.
-    # Without Phase in the stream slot, something newer set this output up. A
-    # driver update can do that. Its choices stay.
-    $stream=$r.Slots[1]
-    if((Read-Value $fx $stream.Name) -in $stream.After,$stream.Before){
-        for($i=$r.Slots.Count-1;$i -ge 0;$i--){
-            $s=$r.Slots[$i]
-            if((Read-Value $fx $s.Name) -eq $s.After){Set-Value $fx $s.Name $s.Before}
-        }
+    $r=Read-Record
+    # Sound first, on every output. Stop using Phase before anything it needs goes away.
+    foreach($o in $r.Outputs){
+        $fx="$render\$($o.Endpoint)\FxProperties"
+        foreach($s in @(Get-Held $fx $o.Slots)){Put-Slot $fx $s 'Before'}
     }
-    if(@(Get-Snapshot $r.Endpoint) -match "^\{d04e05a6.*$phase"){throw 'Phase is still in an effect slot. Nothing was removed.'}
+    foreach($o in $r.Outputs){if(Test-PhaseSlot $o.Endpoint){throw 'Phase is still in an effect slot. Nothing was removed.'}}
     if($RestartAudio){Restart-Audio}
-    foreach($key in "$fx\$phase\User","$fx\$phase\Default","$fx\$phase\Volatile","$fx\$phase",
-            "$class\InprocServer32",$class,$effect){
+    foreach($o in $r.Outputs){Remove-PhaseKeys $o.Endpoint}
+    if($r.Previous){Remove-PhaseKeys $r.Previous}
+    foreach($key in "$class\InprocServer32",$class,$effect){
         if(Test-Key $key){[PhaseTrial.Keys]::Delete(!$test,$key)}
     }
     if(Test-Path -LiteralPath "$folder\PhaseAudio.dll.log"){
@@ -207,27 +318,31 @@ function Undo-Attach{
         }
     }
     if(Test-Path -LiteralPath $folder){[IO.Directory]::Delete($folder,$false)}
-    $diff=@(Compare-Object @($r.Snapshot) @(Get-Snapshot $r.Endpoint))
+    $changes=@($r.Outputs | ForEach-Object {Show-Changes $_})
+    $names=@($r.Outputs | ForEach-Object {$_.Output}) -join ', '
     Copy-Item -LiteralPath $record -Destination "$records\last-undo.json"
+    if(Test-Path -LiteralPath "$record.new"){[IO.File]::Delete("$record.new")}
     [IO.File]::Delete($record)
-    if($diff){
-        # Nothing of Phase is left to undo. Report newer changes, never revert them.
-        "NOTE newer settings by Windows or another tool were kept:"
-        $diff | ForEach-Object {"  $($_.SideIndicator) $($_.InputObject)"}
-        "PASS $($r.Output): Phase removed."
-    }else{"PASS $($r.Output): original effects restored and Phase removed."}
+    $changes
+    if($changes){"PASS ${names}: Phase removed."}
+    else{"PASS ${names}: original effects restored and Phase removed."}
 }
 
-if(!$test -and $Stage -in 'Attach','Undo'){
+if(!$test -and $Stage -in 'Attach','Add','Undo'){
     $me=[Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
     if(!$me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){throw 'Run this from an elevated shell'}
 }
 switch($Stage){
     'Plan'{
-        $p=Get-Plan $Endpoint
+        $r=if(Test-Path -LiteralPath $record){Read-Record}
+        if($r -and !(Test-PhaseSlot $Endpoint)){
+            $Engine="$folder\PhaseAudio.dll"
+            $p=Get-Plan $Endpoint $r
+            "Joins: $(@($r.Outputs | ForEach-Object {$_.Output}) -join ', ')"
+        }else{$p=Get-Plan $Endpoint}
         "Output: $($p.Output) $($p.Endpoint)"
-        foreach($s in $p.Slots){"  $($s.Name): $($s.Before) -> $($s.After)"}
-        "Not running while Phase is attached, as Equalizer APO normally hosts it: $($p.Skipped)"
+        foreach($s in $p.Slots){"  $($s.Name): $(if($null -eq $s.Before){'empty'}else{$s.Before}) -> $(if($null -eq $s.After){'empty'}else{$s.After})"}
+        "Maker's stream effect not running while Phase is attached: $($p.Skipped)"
         "Engine: $($p.Engine) ($($p.Hash.Substring(0,12)))"
         'PASS ready. Nothing was changed.'
     }
@@ -235,7 +350,7 @@ switch($Stage){
         $p=Get-Plan $Endpoint
         $fx="$render\$($p.Endpoint)\FxProperties"
         [IO.Directory]::CreateDirectory($records)|Out-Null
-        [IO.File]::WriteAllText($record,($p | ConvertTo-Json -Depth 5))
+        Write-Record ([pscustomobject]@{Schema=4;Previous='';Outputs=@($p)})
         try{
             Step 'record' {}
             Step 'keys' {
@@ -274,8 +389,7 @@ switch($Stage){
                     Set-Value $effect $v[0] $v[1] $v[2]
                 }
             }
-            Step 'last' {Set-Value $fx $p.Slots[0].Name $p.Slots[0].After}
-            Step 'stream' {Set-Value $fx $p.Slots[1].Name $p.Slots[1].After}
+            foreach($s in $p.Slots){Step $s.Step {Put-Slot $fx $s 'After'}}
             if($RestartAudio){Restart-Audio}
         }catch{
             $why=$_.Exception.Message
@@ -283,7 +397,55 @@ switch($Stage){
             try{$undone=Undo-Attach}catch{throw "Attach failed: $why. Undo also needs attention: $($_.Exception.Message)"}
             throw "Attach failed and was undone: $why"
         }
-        "PASS Phase replaces Equalizer APO on $($p.Output). Registration only. Undo record: $record"
+        "PASS Phase is registered on $($p.Output). Registration only. Undo record: $record"
+    }
+    'Add'{
+        # A named output must succeed. The rest are covered where they can be.
+        $r=Read-Record
+        if($Endpoint -and $Endpoint -notmatch "^$guid$"){throw 'Name one output by its {GUID}'}
+        # The engine stays registered and in place. Only outputs are added.
+        $Engine="$folder\PhaseAudio.dll"
+        if(!(Test-Path -LiteralPath $Engine) -or !(Test-Key "$class\InprocServer32") -or !(Test-Key $effect)){throw 'An undo is unfinished. Run Undo first.'}
+        # The script beside the engine must understand the record before it is written.
+        if($PSCommandPath -ne "$folder\Attach.ps1"){Copy-Item -LiteralPath $PSCommandPath -Destination "$folder\Attach.ps1"}
+        if($r.Previous){
+            if($r.Previous -notin @(Get-Ids $r)){Remove-PhaseKeys $r.Previous}
+            $r.Previous='';Write-Record $r
+        }
+        $others=@(Read-Key $render {param($k) $k.GetSubKeyNames()}) | Where-Object {$_ -ne $Endpoint -and !(Test-Calls $_)}
+        $added=@();$failed=''
+        foreach($id in @($Endpoint | Where-Object {$_})+@($others)){
+            $fx="$render\$id\FxProperties"
+            $was=$r.Outputs | Where-Object {$_.Endpoint -eq $id}
+            if($was -and (Read-Value $fx "$fxSet,5") -eq $phase){continue}
+            $p=$null
+            try{
+                # A driver update took Phase off this output. Set it up again from what is there now.
+                if($was){Remove-Output $r $was}
+                $p=Get-Plan $id $r
+                # Recorded before anything changes, so Undo covers a crash at any step.
+                $r.Outputs=@($r.Outputs)+$p
+                Step 'record' {Write-Record $r}
+                Step 'keys' {
+                    [PhaseTrial.Keys]::Create(!$test,"$fx\$phase")
+                    [PhaseTrial.Keys]::Create(!$test,"$fx\$phase\User")
+                }
+                foreach($s in $p.Slots){Step $s.Step {Put-Slot $fx $s 'After'}}
+                $added+=$p.Output
+            }catch{
+                $why=$_.Exception.Message
+                if($NoRollback){throw}
+                if($p){
+                    try{Remove-Output $r $p}
+                    catch{throw "Adding $($p.Output) failed: $why. Going back also needs attention: $($_.Exception.Message)"}
+                }
+                if($id -eq $Endpoint){$failed=$why}
+                "SKIPPED $(Read-Value "$render\$id\Properties" '{a45c254e-df1c-4efd-8020-67d146a850e0},2') ${id}: $why"
+            }
+        }
+        if($added -and $RestartAudio){Restart-Audio}
+        if($failed){throw "That output was not added and is unchanged: $failed"}
+        "PASS Phase added to $($added.Count) outputs: $($added -join ', '). On $($r.Outputs.Count) in all. Registration only. Undo record: $record"
     }
     'Undo'{Undo-Attach}
     'Status'{

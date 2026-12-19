@@ -5,7 +5,7 @@
     <RootNamespace>Phase</RootNamespace>
     <ApplicationIcon>PhaseEQ.ico</ApplicationIcon>
     <Version>0.1.0</Version>
-    <PhaseBuild>13</PhaseBuild>
+    <PhaseBuild>18</PhaseBuild>
     <FileVersion>$(Version).$(PhaseBuild)</FileVersion>
     <Company>Phase</Company>
     <Description>Phase EQ</Description>

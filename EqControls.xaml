@@ -17,7 +17,7 @@
   </ControlTemplate></Setter.Value></Setter>
  </Style>
  <Style x:Key="PreampButton" TargetType="Button">
-  <Setter Property="Cursor" Value="Hand"/><Setter Property="FontFamily" Value="Consolas"/><Setter Property="FontSize" Value="12"/>
+  <Setter Property="Cursor" Value="Hand"/><Setter Property="FontSize" Value="13"/>
   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
    <Border x:Name="Frame" CornerRadius="6" Background="{DynamicResource Base}" BorderBrush="{DynamicResource Line}" BorderThickness="1" Padding="8,6">
     <StackPanel Orientation="Horizontal">
@@ -32,22 +32,26 @@
   </ControlTemplate></Setter.Value></Setter>
  </Style>
  <Style x:Key="EqPower" TargetType="ToggleButton">
-  <Setter Property="Width" Value="32"/><Setter Property="Height" Value="32"/>
+  <Setter Property="Width" Value="92"/><Setter Property="Height" Value="32"/><Setter Property="FontSize" Value="13"/>
   <Setter Property="Margin" Value="12,0,0,0"/><Setter Property="Cursor" Value="Hand"/>
   <Setter Property="Foreground" Value="{DynamicResource EqBypass}"/>
-  <Setter Property="ToolTip" Value="Resume EQ  ·  B"/>
-  <Setter Property="AutomationProperties.Name" Value="Resume EQ"/>
+  <Setter Property="ToolTip" Value="Turn your EQ back on  ·  B"/>
+  <Setter Property="AutomationProperties.Name" Value="Turn EQ on"/>
   <Setter Property="AutomationProperties.AcceleratorKey" Value="B"/>
   <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ToggleButton">
    <Grid>
     <Border x:Name="Tint" CornerRadius="6" Background="{TemplateBinding Foreground}" Opacity=".11"/>
     <Border x:Name="Edge" CornerRadius="6" BorderBrush="{TemplateBinding Foreground}" BorderThickness="1" Opacity=".25"/>
-    <Path Width="18" Height="18" Data="M9 1.6 V9 M4.8 3.8 A7 7 0 1 0 13.2 3.8"
-          StrokeThickness="1.7" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
-          Stroke="{TemplateBinding Foreground}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
+     <Path Width="18" Height="18" Data="M9 1.6 V9 M4.8 3.8 A7 7 0 1 0 13.2 3.8"
+           StrokeThickness="1.7" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Stroke="{TemplateBinding Foreground}"/>
+     <TextBlock x:Name="Word" Text="EQ off" Margin="7,0,0,0" VerticalAlignment="Center" Foreground="{TemplateBinding Foreground}"/>
+    </StackPanel>
    </Grid>
    <ControlTemplate.Triggers>
+    <Trigger Property="IsChecked" Value="True"><Setter TargetName="Word" Property="Text" Value="EQ on"/></Trigger>
+    <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Word" Property="Text" Value="EQ flat"/></Trigger>
     <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Tint" Property="Opacity" Value=".2"/></Trigger>
     <Trigger Property="IsPressed" Value="True"><Setter TargetName="Tint" Property="Opacity" Value=".32"/></Trigger>
     <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Edge" Property="Opacity" Value=".9"/></Trigger>
@@ -55,14 +59,20 @@
   </ControlTemplate></Setter.Value></Setter>
   <Style.Triggers>
    <Trigger Property="IsChecked" Value="True">
-    <Setter Property="ToolTip" Value="Bypass EQ  ·  B"/>
+    <Setter Property="ToolTip" Value="Turn EQ off to hear the original sound  ·  B"/>
     <Setter Property="Foreground" Value="{DynamicResource Second}"/>
-    <Setter Property="AutomationProperties.Name" Value="Bypass EQ"/>
+    <Setter Property="AutomationProperties.Name" Value="Turn EQ off"/>
+   </Trigger>
+   <Trigger Property="IsEnabled" Value="False">
+    <Setter Property="ToolTipService.ShowOnDisabled" Value="True"/>
+    <Setter Property="ToolTip" Value="The line is flat, so there is nothing to turn off."/>
+    <Setter Property="Foreground" Value="{DynamicResource Soft}"/>
+    <Setter Property="Opacity" Value=".5"/>
    </Trigger>
   </Style.Triggers>
  </Style>
  <Style x:Key="EqMenu" TargetType="ContextMenu">
-  <Setter Property="FontFamily" Value="Consolas"/><Setter Property="FontSize" Value="12"/>
+  <Setter Property="FontFamily" Value="Segoe UI"/><Setter Property="FontSize" Value="13"/>
   <Setter Property="MinWidth" Value="196"/>
   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ContextMenu">
    <Border Background="{DynamicResource Panel}" BorderBrush="{DynamicResource Rail}" BorderThickness="1" CornerRadius="8" Padding="5">

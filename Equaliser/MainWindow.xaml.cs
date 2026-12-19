@@ -76,16 +76,15 @@ public partial class MainWindow:Window
         };
         InitEqBar();
         AttachEqMenu(BandCount);
+        watch.Tick+=FollowOutput;
         OpenEq(this,new());
         EqPanel.SizeChanged+=(_,_)=>{
             bool compact=EqPanel.ActualWidth<630;
-            OutputInfo.Orientation=compact?Orientation.Vertical:Orientation.Horizontal;
+            EqAdd.Content=compact?"+ Add":"+ Add dot";
             Bar.EqRecall.Padding=Bar.SaveCurve.Padding=Bar.SaveCopy.Padding=new Thickness(compact?5:9,0,compact?5:9,0);
-            RemoveButton.Padding=compact?new Thickness(4,2,4,2):new Thickness(10,6,10,6);
+            RemoveButton.Padding=new Thickness(compact?6:10,0,compact?6:10,0);
             Frequency.Width=compact?67:78;
-            Gain.Width=Quality.Width=compact?56:70;
-            EqReadout.MaxWidth=compact?170:260;
-            if(EqReadout.Text.StartsWith("Drag"))ShowHint();
+            Gain.Width=Quality.Width=compact?58:70;
         };
         foreach(var field in new[]{Frequency,Gain,Quality})
         {
@@ -107,16 +106,21 @@ public partial class MainWindow:Window
         UpdateBand();
         Closing+=(_,_)=>{if(Keyboard.FocusedElement is TextBox)Curve.Focus();SaveEqDraft();};
     }
-    partial void OutputChanged()=>EqRestore.Visibility=
-        !EqOffline && WindowsOutput.Remover!=null?Visibility.Visible:Visibility.Collapsed;
+    partial void OutputChanged()
+    {
+        RestoreArea.Visibility=!EqOffline && WindowsOutput.Remover!=null?Visibility.Visible:Visibility.Collapsed;
+        OutputName.Text=link is WindowsOutput output?output.Name:link is ApoLink?"Equalizer APO":
+            lost!=null || rejectedAt!=null?"Not connected":"None";
+        System.Windows.Automation.AutomationProperties.SetName(OutputsButton,$"Device: {OutputName.Text}. Change device");
+    }
     int outputRequest;
     async void ShowOutputs(object sender,RoutedEventArgs e)
     {
         var request=++outputRequest;
         OutputsLayer.Visibility=Visibility.Visible;
-        CloseOutputs.Focus();
+        OutputsLayer.Focus();
         OutputRows.ItemsSource=null;
-        OutputNote.Text="Checking Windows outputs…";
+        OutputNote.Text="Looking for your devices…";
         var editing=(link as WindowsOutput)?.Id;
         try
         {
@@ -125,53 +129,172 @@ public partial class MainWindow:Window
         }
         catch(Exception)
         {
-            if(request==outputRequest)OutputNote.Text="Windows outputs unavailable. Reopen to retry.";
+            if(request==outputRequest)OutputNote.Text="Couldn’t get the list from Windows. Close this and try again.";
         }
     }
     void DisplayOutputs(OutputRow[] rows)
     {
         OutputRows.ItemsSource=rows;
-        OutputNote.Text=rows.Length==0?"No active playback outputs.":
-            rows.Any(r=>r.Editing)?"Editing marks the output this window controls.":
-            link is WindowsOutput?"The edited output is no longer active.":
-            link is ApoLink?"Edits go to Equalizer APO on its configured outputs.":"Preview only. Edits won’t change audio.";
+        OutputNote.Text=rows.Length==0?"No speakers or headphones are connected.":"";
     }
     void DismissOutputs(object sender,MouseButtonEventArgs e)
     {
         if(e.OriginalSource==OutputsLayer){HideOutputs(sender,e);e.Handled=true;}
     }
+    OutputSetup setup=new();
+    bool moving;
+    async void PickOutput(object sender,RoutedEventArgs e)
+    {
+        if(sender is Button {DataContext:OutputRow row} && !moving)await Choose(row);
+    }
+    // Picking a device means "use this one": the EQ and the sound both go there.
+    async Task Choose(OutputRow row)
+    {
+        if(!setup.On(row.Id)){await SetUp(row);return;}
+        HideOutputs(this,new());
+        moving=true;
+        string result;
+        try{result=ShowOutput(row.Id)?await PlayOn(row):$"Couldn’t open {row.Name}. Check that it’s connected.";}
+        finally{moving=false;}
+        curveNotice=result;ReadEq(result);
+    }
+    // Show the EQ that belongs to this device. Each one keeps its own.
+    bool ShowOutput(string id,WindowsOutput? ready=null)
+    {
+        if((link as WindowsOutput)?.Id==id && ready==null)return true;
+        // A pending edit belongs to the device being left.
+        SaveEqDraft();
+        try
+        {
+            ready??=setup.Open(id);
+            if(ready==null)return false;
+            ready.Read();
+        }
+        catch(Exception){return false;}
+        OpenNative(ready,setup.Library(ready));
+        ForgetHistory();
+        // A fresh setup is flat. Put back the curve this device had before.
+        if(link is {Enabled:false} && !bypassed && Curve.Settings.Shaped){draftChanged=true;WriteEq(Curve.Settings);}
+        return true;
+    }
+    // Headphones connect, or someone picks a device in Windows. Show what is playing now.
+    void FollowOutput(object? sender,EventArgs e)
+    {
+        if(moving || dragging || eqTimer.IsEnabled || Curve.IsMouseCaptured || Shelf.IsVisible || TrimPanel.IsVisible ||
+            OutputsLayer.IsVisible || Keyboard.FocusedElement is TextBox || link is not WindowsOutput shownNow)return;
+        string? now;
+        try{now=setup.Playing();}catch(Exception){return;}
+        if(now==null)return;
+        // A device picked here stays until Windows has caught up with it.
+        if(now==pickedOutput)pickedOutput=null;
+        if(pickedOutput==null && now!=shownNow.Id && setup.On(now))ShowOutput(now);
+    }
+    async Task<string> PlayOn(OutputRow row)
+    {
+        bool playing=false;
+        try{playing=await Task.Run(()=>setup.Play(row.Id));}catch(Exception){ /* Reported below. */ }
+        pickedOutput=playing?null:row.Id;
+        return playing?$"Now playing on {row.Name}":$"EQ is on {row.Name}. Pick it in Windows to hear it.";
+    }
+    void SetMoving(bool busy)
+    {
+        moving=busy;
+        OutputRows.IsEnabled=EqRestore.IsEnabled=!busy;
+    }
+    // Once for all devices. Only a device Windows has never seen before asks again.
+    async Task SetUp(OutputRow row)
+    {
+        ++outputRequest;
+        SetMoving(true);
+        OutputNote.Text=$"Checking {row.Name}…";
+        string result;
+        bool ready=false;
+        try
+        {
+            if(await setup.Refusal(row.Id) is {} reason)result=$"Can’t use Phase on {row.Name}. {reason}";
+            else if(!setup.Confirm(this,$"Set up Phase on {row.Name} and your other devices?\n\n"+
+                "Sound will stop for a moment and Windows will ask for permission.\n\n"+
+                "This is needed once. After that, switching is one click."))result="Nothing changed.";
+            else
+            {
+                SaveEqDraft();
+                eqTimer.Stop();watch.Stop();
+                OutputNote.Text="Setting up your devices…";
+                bool allowed=await setup.Add(row.Id);
+                // Trust where Windows says Phase is, not what the script reported.
+                ready=setup.On(row.Id);
+                if(ready)result=await Reconnect(row);
+                else
+                {
+                    watch.IsEnabled=link is WindowsOutput;
+                    result=allowed?$"Setup failed. {row.Name} is unchanged.":"Nothing changed.";
+                    EqStatus();
+                }
+            }
+        }
+        catch(Exception){result="Something went wrong. Close this list and try again.";}
+        SetMoving(false);
+        OutputNote.Text=result;
+        if(!ready)return;
+        HideOutputs(this,new());
+        curveNotice=result;ReadEq(result);
+    }
+    async Task<string> Reconnect(OutputRow row)
+    {
+        pickedOutput=row.Id;
+        // Windows audio has just restarted. Bluetooth can need a few seconds.
+        WindowsOutput? next=null;
+        for(int i=0;i<40 && next==null;i++)
+        {
+            if(i>0)await Task.Delay(250);
+            try{if(await Task.Run(()=>{var o=setup.Open(row.Id);o?.Read();return o;}) is {} ready)next=ready;}
+            catch(Exception){ /* Not back yet. */ }
+        }
+        if(next==null)
+        {
+            OpenEq(this,new());ForgetHistory();
+            return $"{row.Name} is set up. Reopen Phase EQ once it reconnects.";
+        }
+        return ShowOutput(row.Id,next)?await PlayOn(row):$"{row.Name} is set up. Reopen Phase EQ to use it.";
+    }
+    void ForgetHistory()
+    {
+        // Undo must never bring back a curve that belongs to another output.
+        undo.Clear();redo.Clear();otherUndo.Clear();otherRedo.Clear();
+        dragging=false;previous=Curve.Settings;
+    }
     void HideOutputs(object sender,RoutedEventArgs e)
     {
+        if(moving)return;
         ++outputRequest;
         OutputsLayer.Visibility=Visibility.Collapsed;
         OutputsButton.Focus();
     }
     async void RestoreOriginal(object sender,RoutedEventArgs e)
     {
-        if(WindowsOutput.Remover is not {} script)return;
-        if(MessageBox.Show(this,"Take Phase off this output and put your original sound back?\n\n"+
-            "Sound will cut out for a moment and Windows will ask for permission. Your curves are kept.",
+        if(WindowsOutput.Remover is not {} script || moving)return;
+        if(MessageBox.Show(this,"Remove Phase from all your devices and put the original sound back?\n\n"+
+            "Sound will stop for a moment and Windows will ask for permission. Your saved sounds are kept.",
             "Phase EQ",MessageBoxButton.OKCancel,MessageBoxImage.Question)!=MessageBoxResult.OK)return;
         SaveEqDraft();
-        EqRestore.IsEnabled=false;
+        ++outputRequest;
+        SetMoving(true);
+        OutputNote.Text="Putting the original sound back…";
         string result;
         try
         {
-            using var undo=Process.Start(new ProcessStartInfo(
-                Path.Combine(Environment.SystemDirectory,@"WindowsPowerShell\v1.0\powershell.exe"),
-                $"-NoProfile -ExecutionPolicy Bypass -File \"{script}\" -Stage Undo -RestartAudio")
-                {UseShellExecute=true,Verb="runas",WindowStyle=ProcessWindowStyle.Hidden})!;
-            await undo.WaitForExitAsync();
-            result=undo.ExitCode==0?"Original sound restored":"Couldn’t finish. Try Restore original again.";
+            result=await OutputSetup.Elevate(script,"-Stage Undo -RestartAudio") switch{
+                0=>"Original sound restored",null=>"Nothing changed",_=>"Couldn’t finish. Try removing Phase again."};
         }
-        catch(System.ComponentModel.Win32Exception){result="Nothing changed";}
-        EqRestore.IsEnabled=true;
+        finally{SetMoving(false);}
         if(!IsLoaded)return;
+        pickedOutput=null;
+        HideOutputs(this,e);
         OpenEq(this,e);
+        ForgetHistory();
         curveNotice=result;ReadEq(result);
     }
-    void ShowHint()=>EqReadout.Text=curveNotice??(Curve.Current==null?"":EqPanel.ActualWidth<630?
-        "Drag dB · Alt-drag Hz":"Drag dB · Alt-drag Hz · Scroll Q · Shift fine");
+    void ShowHint()=>EqReadout.Text=curveNotice??"";
     List<EqSettings> undo=[],redo=[],otherUndo=[],otherRedo=[];
     partial void SwapHistory()
     {
@@ -214,10 +337,10 @@ public partial class MainWindow:Window
     {
         Bell[] bands=Curve.Bands;
         Hint.Visibility=Curve.Current==null?Visibility.Visible:Visibility.Collapsed;
-        BandEditor.Visibility=Curve.Current==null?Visibility.Collapsed:Visibility.Visible;
+        Guide.Visibility=BandEditor.Visibility=Curve.Current==null?Visibility.Collapsed:Visibility.Visible;
         ShowHint();
         if(Curve.Current is not {} b)return;
-        BandCount.Text=$"{Curve.Selected+1} / {bands.Length}";
+        BandCount.Text=$"Dot {Curve.Selected+1} of {bands.Length}";
         Frequency.Text=b.Hz.ToString("0.##");
         Gain.Text=b.Db.ToString("+0.##;-0.##;0");
         Quality.Text=b.Q.ToString("0.###");
@@ -244,7 +367,7 @@ public partial class MainWindow:Window
             if(next==next.Clamp()){Curve.ReplaceSelected(next);return;}
         }
         UpdateBand();
-        EqReadout.Text=box==Frequency?"20 – 20,000 Hz":box==Gain?"−12 to +12 dB":"Q 0.25 – 10";
+        EqReadout.Text=box==Frequency?"Use 20 to 20,000":box==Gain?"Use −12 to +12":"Use 0.25 to 10";
     }
     void Remove(object sender,RoutedEventArgs e){Curve.RemoveSelected();Curve.Focus();}
     void SelectBand(object sender,RoutedEventArgs e)
@@ -257,6 +380,7 @@ public partial class MainWindow:Window
     }
     void Keys(object sender,KeyEventArgs e)
     {
+        if(moving){e.Handled=e.Key!=Key.System;return;}
         if(OutputsLayer.Visibility==Visibility.Visible)
         {
             if(e.Key==Key.Escape){HideOutputs(sender,e);e.Handled=true;}
@@ -335,7 +459,11 @@ public partial class MainWindow:Window
         Check(original.Editing && !original.Default && current.Default && !current.Editing && !current.Attached,
             "Same name, distinct default and edit targets");
         DisplayOutputs([]);
-        Check(OutputNote.Text=="No active playback outputs.","Empty output snapshot");
+        Check(OutputNote.Text=="No speakers or headphones are connected.","Empty output snapshot");
+        DisplayOutputs([original,current]);
+        Check(OutputNote.Text=="" && WindowsOutput.Short("Speakers (Qualcomm(R) Aqstic(TM) Audio Adapter Device)")=="Speakers" &&
+            WindowsOutput.Short("Speakers (High Definition Audio Device)")=="Speakers" &&
+            WindowsOutput.Short("Headphones (WH-1000XM3)")=="Headphones (WH-1000XM3)","Device names keep the model and drop the driver");
         TestCurveLibrary(Check);
         ChooseTestPreset("Electronic");
         Check(Curve.Bands.Length==4 && Quality.Text==.6.ToString(),"Preset and band fields");
@@ -353,63 +481,69 @@ public partial class MainWindow:Window
         Restore(false);Check(Curve.Current?.Db==6,"Undo curve edit");
         Restore(true);Check(Curve.Current?.Db==5.5,"Redo curve edit");
         var root=(FrameworkElement)Content;
+        string Word()=>((TextBlock)EqSwitch.Template.FindName("Word",EqSwitch)).Text;
         void Render(int width,int height,string name)
-        {
-            root.Measure(new Size(width,height));root.Arrange(new Rect(0,0,width,height));root.UpdateLayout();
-            Check(Curve.ActualHeight>140 && Quality.ActualWidth>50,$"Layout {width} x {height}");
+        {            root.Measure(new Size(width,height));root.Arrange(new Rect(0,0,width,height));root.UpdateLayout();
+            Rect At(FrameworkElement e)=>new(e.TranslatePoint(new(),root),e.RenderSize);
+            Check(Curve.ActualHeight>140 && Quality.ActualWidth>50 && (!BandEditor.IsVisible && BandEditor.ActualWidth==0 ||
+                At(Quality).Right<At(RemoveButton).Left && At(Frequency).Left>At(BandCount).Right) &&
+                At(Bar).Right<=At(EqTrim).Left && At(OutputsButton).Width>60,$"Layout {width} x {height}");
             var bmp=new RenderTargetBitmap(width,height,96,96,System.Windows.Media.PixelFormats.Pbgra32);
             bmp.Render(root);
             var png=new PngBitmapEncoder();png.Frames.Add(BitmapFrame.Create(bmp));
             using var file=File.Create(Path.Combine(AppContext.BaseDirectory,name+".png"));png.Save(file);
         }
-        Render(554,366,"eq-small");
+        Render(554,420,"eq-small");
         EqLoad(this,new());
-        Render(554,366,"eq-dirty");
+        Render(554,420,"eq-dirty");
         Shelf.CloseButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         ResetPreset("Flat");ApplyEq(null,EventArgs.Empty);
-        Check(Equals(EqTrim.Content,$"Preamp  {0:0.0} dB"),"Flat resets preamp readout");
-        Render(804,456,"eq-start");
+        Check(Equals(EqTrim.Content,$"Volume  {0:0.0} dB"),"Flat resets preamp readout");
+        Render(804,520,"eq-start");
         EqLoad(this,new());
-        Render(554,366,"eq-load");
+        Render(554,420,"eq-load");
         Shelf.CloseButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         EqSave(this,new());
         Shelf.CurveName.Text="Evening";
-        Render(804,456,"eq-save");
+        Render(804,520,"eq-save");
         Shelf.CloseButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Check(!curves.Read().ContainsKey("Evening"),"Cancel does not save");
         string fixture=Path.Combine(AppContext.BaseDirectory,"eq-layout.txt");
         File.WriteAllText(fixture,ApoLink.Original);
-        var fileOutput=new ApoLink(fixture);fileOutput.Read();link=fileOutput;
+        var fileOutput=new ApoLink(fixture);fileOutput.Read();link=fileOutput;EqStatus();
+        Render(804,520,"eq-flat");
+        Check(EqSwitch.Visibility==Visibility.Visible && !EqSwitch.IsEnabled && Word()=="EQ flat" &&
+            EqSwitch.Foreground==FindResource("Soft"),"Flat keeps the power switch in place, greyed out");
         EqPreset("Electronic");
-        Check(link.Enabled && EqSwitch.IsChecked==true && EqSwitch.Visibility==Visibility.Visible &&
+        Check(link.Enabled && EqSwitch.IsEnabled &&EqSwitch.IsChecked==true && EqSwitch.Visibility==Visibility.Visible &&
             EqState.Visibility==Visibility.Collapsed && EqSwitch.Content==null,"Single power icon on isolated configuration");
-        Render(804,456,"eq-check");
-        Render(554,366,"eq-on");
+        Render(804,520,"eq-check");
+        Render(554,420,"eq-on");
         EqTrim.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        Render(554,366,"eq-preamp");
+        Render(554,420,"eq-preamp");
         TrimPanel.Level.Value=-2;
-        Render(804,456,"eq-manual");
+        Render(804,520,"eq-manual");
         TrimPanel.Close(true);
         Check(Curve.Preamp==-2 && BitConverter.ToDouble(NativeProfile.Encode(Curve.Settings),8)==-2,
             "Native profile encodes the selected gain");
         Restore(false);
-        Check(Curve.Preamp==null && Curve.Settings.Gain== -4.3,"Undo returns preamp to Auto");
+        Check(Curve.Preamp==null && Curve.Settings.Gain==-1,"Undo returns preamp to Auto");
         Restore(true);Check(Curve.Preamp==-2,"Redo returns to manual gain");
         Restore(false);
         ApplyEq(null,EventArgs.Empty);
-        Check(EqSwitch.ActualWidth==32 && EqSwitch.ActualHeight==32 && EqSwitch.Foreground==FindResource("Second") &&
-            System.Windows.Automation.AutomationProperties.GetName(EqSwitch)=="Bypass EQ","Square active button exposes the bypass action");
+        Check(Word()=="EQ on" && EqSwitch.ActualHeight==32 && EqSwitch.Foreground==FindResource("Second") &&
+            System.Windows.Automation.AutomationProperties.GetName(EqSwitch)=="Turn EQ off","The switch says EQ is on and offers to turn it off");
         EqSwitch.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        Check(!link.Enabled && EqSwitch.IsChecked==false && EqSwitch.Foreground==FindResource("EqBypass") &&
-            System.Windows.Automation.AutomationProperties.GetName(EqSwitch)=="Resume EQ","Bypassed power icon exposes the resume action");
-        Render(554,366,"eq-bypass");
+        Check(!link.Enabled && EqSwitch.IsChecked==false && EqSwitch.Foreground==FindResource("EqBypass") && Word()=="EQ off" &&
+            System.Windows.Automation.AutomationProperties.GetName(EqSwitch)=="Turn EQ on","The switch says EQ is off and offers to turn it on");
+        Render(554,420,"eq-bypass");
         EqSwitch.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Check(link.Enabled && EqSwitch.IsChecked==true && EqSwitch.Foreground==FindResource("Second"),"Same control resumes EQ");
         var reference=Curve.Settings;
         CompareEq(SideB,new());
         Curve.SetPreamp(-7);
         ApplyEq(null,EventArgs.Empty);
-        Render(554,366,"eq-compare");
+        Render(554,420,"eq-compare");
         CompareEq(SideA,new());
         Check(Curve.Settings.Same(reference),"A retains its automatic preamp");
         CompareEq(SideB,new());
@@ -432,11 +566,15 @@ public partial class MainWindow:Window
         Curve.ReplaceSelected(new(104.76,-2.66,.75));
         ApplyEq(null,EventArgs.Empty);
         OutputsLayer.Visibility=Visibility.Visible;
-        DisplayOutputs([current,original with {Editing=false}]);
-        Render(560,360,"eq-outputs");
-        var presenter=(ContentPresenter)OutputRows.ItemContainerGenerator.ContainerFromIndex(0);
-        Check(OutputRows.ItemTemplate.FindName("DeviceStatus",presenter) is TextBlock
-            {Text:"Windows default · No Phase engine",ActualHeight:>0},"Output status rendered in the compact editor");
+        DisplayOutputs([original with {Name="Headphones (WH-1000XM3)"},current with {Movable=true}]);
+        RestoreArea.Visibility=Visibility.Visible;
+        Render(554,420,"eq-outputs");
+        Check(OutputsCard.TranslatePoint(new(0,OutputsCard.ActualHeight),root).Y<=420,"The device list fits the smallest window");
+        T Part<T>(int i,string name)=>(T)OutputRows.ItemTemplate.FindName(name,(ContentPresenter)OutputRows.ItemContainerGenerator.ContainerFromIndex(i));
+        Check(Part<UIElement>(0,"Tick").Visibility==Visibility.Visible && Part<UIElement>(1,"Tick").Visibility==Visibility.Hidden &&
+            Part<Button>(0,"PickOutput").ActualWidth>200 && Part<Button>(1,"PickOutput").ActualWidth>200 &&
+            OutputNote.Visibility==Visibility.Collapsed,"A plain device list ticks the one in use");
+        // A click here would reach Windows. LiveCheck picks devices on simulated outputs.
         HideOutputs(this,new());
         Check(OutputsLayer.Visibility==Visibility.Collapsed && link==fileOutput,"Output snapshot keeps the binding");
         Render(1160,620,"eq-wide");

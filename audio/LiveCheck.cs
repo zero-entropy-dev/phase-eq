@@ -74,9 +74,9 @@ public partial class MainWindow
             expect(0,0,false);
             Check(!output.Poll() && output.Health==EqHealth.Running,"a fresh edit must not raise a doubt");
             Thread.Sleep(1100);
-            Check(Settle(output)==EqHealth.Waiting && output.Describe("A",false).Contains("older curve"),"undelivered edit");
+            Check(Settle(output)==EqHealth.Waiting && output.Describe("A",false).Contains("an older one"),"undelivered edit");
             Success(LabNotify(0));expect(0,-9,true);
-            Check(Settle(output)==EqHealth.Running && output.Describe("A",false).StartsWith("A is playing"),"delivered edit");
+            Check(Settle(output)==EqHealth.Running && output.Describe("A",false).StartsWith("Version A is working"),"delivered edit");
             Check(Settle(Make("nobody"))==EqHealth.Idle,"a dead audio process must not count as working");
             // Reopening reads the curve back, including one nobody has a draft for.
             Check(Make().Read() is {} back && back.Same(cut),"read back an automatic preamp");
@@ -101,16 +101,24 @@ public partial class MainWindow
             Fails<InvalidDataException>(()=>Make().Read(),"an unknown curve");
             expect(0,-6,false);
             Bind(0).Apply(null);expect(0,0,true);
+            // An automatic curve left by an older version moves to the present volume.
+            var left=NativeProfile.Encode(new([new Bell(1000,6,1)],-6.3));
+            Success(LabWrite(0,left,left.Length));Success(LabNotify(0));
+            output=Make();link=output;
+            StartEditor(curves,output.Read(),false);Success(LabNotify(0));expect(0,3,true);
+            Check(Curve.Preamp==null && !output.Outdated,"an older automatic volume");
+            output.Apply(null);Success(LabNotify(0));expect(0,0,true);
             // The same panel actions the listener uses, then an unplugged output.
             output=Make();link=output;
             StartEditor(curves,output.Read(),false);
             Curve.Load([new Bell(1000,-3,1)]);ApplyEq(null,EventArgs.Empty);Success(LabNotify(0));expect(0,-3,true);
             CompareEq(SideB,new());Curve.ReplaceSelected(new(1000,-9,1));ApplyEq(null,EventArgs.Empty);Success(LabNotify(0));expect(0,-9,false);
             WatchOutput(null,EventArgs.Empty);
-            Check(EqDetail.Text=="B is playing on Test speakers · Stays on after closing","status was "+EqDetail.Text);
+            Check(EqDetail.Text=="Version B is working. It stays on after you close this window." && OutputName.Text=="Test speakers",
+                $"status was {OutputName.Text}: {EqDetail.Text}");
             ToggleEq(this,new());Success(LabNotify(0));expect(0,0,true);
-            Check(EqDetail.Text.StartsWith("Bypassed"),"bypass status");
-            PictureStatus("B is saved, but audio enhancements are off for Speakers in Windows.");
+            Check(EqDetail.Text.StartsWith("EQ is off"),"bypass status");
+            PictureStatus("Version B is saved, but audio enhancements are off for Speakers in Windows.");
             ToggleEq(this,new());Success(LabNotify(0));expect(0,-9,true);
             Success(LabConnect(0,false));
             Check(Settle(output)==EqHealth.Idle,"unplugged output must not count as working");
@@ -134,12 +142,167 @@ public partial class MainWindow
         }
         Console.WriteLine($"PASS normal app reads, writes and verifies the engine (this PC: {found}, {(WindowsOutput.Find()==null?"not attached":"attached")})");
     }
+    // Two simulated outputs. Phase starts on one of them, as Windows would report it.
+    sealed class FakeSetup(string engine,string folder):OutputSetup
+    {
+        internal readonly HashSet<string> Has=["A"];
+        internal string? Refuse,Now="A";
+        internal bool Agree=true,Allow=true,Works=true,CanPlay=true;
+        internal int Asked,Adds,Failures,Plays;
+        internal Action? During;
+        internal override bool On(string id)=>Has.Contains(id);
+        internal override string? Playing()=>Now;
+        internal override bool Play(string id)
+        {
+            Plays++;
+            if(CanPlay)Now=id;
+            return Now==id;
+        }
+        internal override WindowsOutput? Open(string id)
+        {
+            if(!Has.Contains(id))return null;
+            if(Failures>0){Failures--;throw new IOException("Not back yet");}
+            return new(()=>{Success(LabDevice(id=="A"?0:1,out var device));return device;},id,"Output "+id,engine,"nobody");
+        }
+        internal override EqLibrary Library(WindowsOutput output)=>
+            new(folder,Directory.CreateDirectory(Path.Combine(folder,"move-"+output.Id)).FullName);
+        internal override Task<string?> Refusal(string id)=>Task.FromResult(Refuse);
+        internal override bool Confirm(Window owner,string text){Asked++;return Agree;}
+        internal override async Task<bool> Add(string id)
+        {
+            Adds++;
+            During?.Invoke();
+            await Task.Delay(1);
+            if(Allow && Works)Has.Add(id);
+            return Allow;
+        }
+    }
+    void TestSwitching(string engine,Action<int,double,bool> expect)
+    {
+        static void Check(bool ok,string what){if(!ok)throw new Exception("Output switch: "+what);}
+        string folder=Directory.CreateDirectory(Path.Combine(AppContext.BaseDirectory,"eq-test-data")).FullName;
+        foreach(var id in "AB"){var draft=Path.Combine(folder,"move-"+id,"eq-session");if(File.Exists(draft))File.Delete(draft);}
+        var fake=new FakeSetup(engine,folder);
+        void Go(string id)
+        {
+            var before=System.Threading.SynchronizationContext.Current;
+            System.Threading.SynchronizationContext.SetSynchronizationContext(new System.Windows.Threading.DispatcherSynchronizationContext());
+            try
+            {
+                var frame=new System.Windows.Threading.DispatcherFrame();
+                OutputsLayer.Visibility=Visibility.Visible;
+                var task=Choose(new(id,"Output "+id,fake.Now==id,(link as WindowsOutput)?.Id==id,fake.On(id),true));
+                task.ContinueWith(_=>frame.Continue=false);
+                System.Windows.Threading.Dispatcher.PushFrame(frame);
+                task.GetAwaiter().GetResult();
+            }
+            finally{System.Threading.SynchronizationContext.SetSynchronizationContext(before);}
+        }
+        var real=setup;
+        setup=fake;
+        try
+        {
+            var start=fake.Open("A")!;
+            OpenNative(start,fake.Library(start));ForgetHistory();
+            Curve.Load([new Bell(1000,-9,4)]);ApplyEq(null,EventArgs.Empty);Success(LabNotify(0));expect(0,-9,true);
+            var cut=Curve.Settings;
+            // Nothing may change until setup really happens.
+            fake.Refuse="Audio enhancements are off for this output";Go("B");
+            Check(fake is {Asked:0,Adds:0} && OutputNote.Text=="Can’t use Phase on Output B. Audio enhancements are off for this output" &&
+                OutputsLayer.Visibility==Visibility.Visible && !moving && OutputRows.IsEnabled,"a refusal must come before any prompt");
+            fake.Refuse=null;fake.Agree=false;Go("B");
+            Check(fake.Adds==0 && OutputNote.Text=="Nothing changed.","declined question");
+            fake.Agree=true;fake.Allow=false;Go("B");
+            Check(!fake.On("B") && OutputNote.Text=="Nothing changed." && link==start && watch.IsEnabled,"declined permission");
+            fake.Allow=true;fake.Works=false;Go("B");
+            Check(OutputNote.Text=="Setup failed. Output B is unchanged." && link==start && Curve.Settings.Same(cut),"failed setup");
+            Check(fake is {Plays:0,Now:"A"},"sound switched although nothing was set up");
+            expect(0,-9,false);
+            // Windows moves to an output without Phase. Stay, and let the status line say so.
+            fake.Now="B";FollowOutput(null,EventArgs.Empty);
+            Check(link==start,"followed the sound to an output without Phase");
+            fake.Now="A";
+            // Leave in the middle of an edit. It belongs to the output being left.
+            fake.Works=true;
+            Curve.Load([new Bell(1000,-6,1)]);
+            Check(eqTimer.IsEnabled,"an edit was not pending");
+            var late=Curve.Settings;
+            fake.During=()=>{
+                Check(moving && !eqTimer.IsEnabled && !watch.IsEnabled,"the old output was still in use during setup");
+                HideOutputs(this,new());
+                Check(OutputsLayer.Visibility==Visibility.Visible,"the list closed during setup");
+                fake.Failures=2;
+            };
+            Go("B");
+            fake.During=null;
+            Check(fake.Failures==0 && link is WindowsOutput {Id:"B",Enabled:false} && OutputsLayer.Visibility==Visibility.Collapsed,"reconnect after a slow return");
+            Check(!Curve.Settings.Shaped && EqReadout.Text=="Now playing on Output B" && fake.Now=="B","a new output must start flat and take the sound");
+            Restore(false);
+            Check(!Curve.Settings.Shaped,"undo brought over a curve from the other output");
+            // The edit landed on the output that was left, and stays there.
+            Success(LabNotify(0));expect(0,-6,false);Success(LabNotify(1));expect(1,0,false);
+            Curve.Load([new Bell(1000,-3,1)]);ApplyEq(null,EventArgs.Empty);Success(LabNotify(1));expect(1,-3,true);
+            // From here on, nothing may ask or set anything up again.
+            fake.Refuse="Never ask";fake.Agree=fake.Allow=false;
+            int asked=fake.Asked,adds=fake.Adds;
+            Go("A");
+            Check(link is WindowsOutput {Id:"A",Enabled:true} && Curve.Settings.Same(late) && fake.Now=="A" &&
+                OutputsLayer.Visibility==Visibility.Collapsed && !moving,"one click must switch the EQ and the sound");
+            expect(0,-6,false);expect(1,-3,false);
+            // An edit pending at the moment of the click still lands on its own output.
+            Curve.Load([new Bell(1000,-5,1)]);
+            Check(eqTimer.IsEnabled,"no edit was pending");
+            late=Curve.Settings;Go("B");
+            Check(link is WindowsOutput {Id:"B",Enabled:true} && Curve.Settings.Bands[0].Db==-3,"the second output lost its own curve");
+            Success(LabNotify(0));expect(0,-5,false);expect(1,-3,false);
+            // Headphones come back, or someone picks a device in Windows.
+            fake.Now="A";FollowOutput(null,EventArgs.Empty);
+            Check(link is WindowsOutput {Id:"A"} && Curve.Settings.Same(late),"the window did not follow the sound");
+            fake.Now="B";Curve.Load([new Bell(1000,-6,1)]);FollowOutput(null,EventArgs.Empty);
+            Check(link is WindowsOutput {Id:"A"} && eqTimer.IsEnabled,"the window switched in the middle of an edit");
+            ApplyEq(null,EventArgs.Empty);late=Curve.Settings;
+            fake.Failures=1;FollowOutput(null,EventArgs.Empty);
+            Check(link is WindowsOutput {Id:"A"},"an output that was not ready lost the current one");
+            FollowOutput(null,EventArgs.Empty);
+            Check(link is WindowsOutput {Id:"B"},"the window gave up on a slow output");
+            fake.Now=null;FollowOutput(null,EventArgs.Empty);
+            Check(link is WindowsOutput {Id:"B"},"no output at all must change nothing");
+            // A bypassed output comes back bypassed.
+            Go("A");ToggleEq(this,new());Go("B");
+            Check(link!.Enabled && Curve.Settings.Bands[0].Db==-3,"bypass reached the other output");
+            Go("A");
+            Check(bypassed && !link!.Enabled && Curve.Settings.Same(late),"bypass was not kept");
+            // Another window can change an output this one is not showing.
+            ToggleEq(this,new());Go("B");Bind(0).Apply(new([new Bell(1000,-12,2)]));Go("A");
+            Check(Curve.Settings.Bands[0] is {Db:-12,Q:2},"a curve set elsewhere was lost");
+            // Windows can refuse the switch. The EQ is there, so say what is left to do.
+            fake.CanPlay=false;Go("B");
+            Check(fake.Now=="A" && link is WindowsOutput {Id:"B"} &&
+                EqReadout.Text=="EQ is on Output B. Pick it in Windows to hear it.","a refused switch must be reported");
+            FollowOutput(null,EventArgs.Empty);
+            Check(link is WindowsOutput {Id:"B"},"the window went back on a device picked by hand");
+            fake.Now="B";FollowOutput(null,EventArgs.Empty);fake.Now="A";FollowOutput(null,EventArgs.Empty);
+            Check(link is WindowsOutput {Id:"A"},"following did not resume");
+            // Picking the ticked device brings the sound to it.
+            fake.Now="B";fake.CanPlay=true;
+            var held=link;Go("A");
+            Check(fake.Now=="A" && link==held,"the ticked device must take the sound");
+            fake.Failures=1;Go("B");
+            Check(link==held && fake.Now=="A" && !moving && EqReadout.Text.StartsWith("Couldn’t open Output B"),"a device that will not open must change nothing");
+            Check(fake.Asked==asked && fake.Adds==adds,"switching asked for setup again");
+        }
+        finally{watch.Stop();eqTimer.Stop();setup=real;pickedOutput=null;}
+        OutputsLayer.Visibility=Visibility.Collapsed;
+        Bind(0).Apply(null);Success(LabNotify(0));Bind(1).Apply(null);Success(LabNotify(1));
+        expect(0,0,true);expect(1,0,true);
+        Console.WriteLine("PASS one setup, then one-click switching that keeps each curve and follows Windows");
+    }
     // Pictures of the native states at the default and smallest sizes.
     void PictureStatus(string detail)
     {
-        EqDetail.Text=detail;EqRestore.Visibility=Visibility.Visible;EqSwitch.Visibility=Visibility.Visible;
+        EqDetail.Text=detail;EqSwitch.Visibility=Visibility.Visible;
         EqState.Visibility=EqCopy.Visibility=Visibility.Collapsed;
-        foreach(var (width,height) in new[]{(800,456),(550,367)})
+        foreach(var (width,height) in new[]{(800,520),(554,420)})
         {
             var root=(FrameworkElement)Content;
             root.Measure(new(width,height));root.Arrange(new(0,0,width,height));root.UpdateLayout();
@@ -150,7 +313,6 @@ public partial class MainWindow
             using var file=File.Create(Path.Combine(AppContext.BaseDirectory,$"native-{width}.png"));
             png.Save(file);
         }
-        EqRestore.Visibility=Visibility.Collapsed;
     }
 
     // Each attachment starts flat, but the last trial's draft may hold a curve.
@@ -290,6 +452,7 @@ public partial class MainWindow
             StartEditor(curves,null,false);
             Expect(0,0);Expect(1,0);
             TestWindowsOutput(engine,Expect);
+            TestSwitching(engine,Expect);
             link=a;StartEditor(curves,null,false);
             // First use of a real output. The store exists but holds no curve yet.
             int writes=0;
@@ -466,7 +629,7 @@ public partial class MainWindow
             Success(LabConnect(0,false));
             Gain.Text="-4";CommitNumber(Gain,null!);
             ApplyEq(null,EventArgs.Empty);
-            if(link!=null || EqSwitch.Visibility==System.Windows.Visibility.Visible || EqState.Text!="Output unavailable")
+            if(link!=null || EqSwitch.Visibility==System.Windows.Visibility.Visible || EqState.Text!="Not connected")
                 throw new Exception("Disconnected edit was presented as applied");
             Expect(1,-9);
             Success(LabConnect(0,true));

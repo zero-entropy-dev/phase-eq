@@ -68,7 +68,13 @@ internal static class Equalizer
         for(int i=0;i<bands.Count;i++)if(i!=skip)db+=bands[i].Response(f,rate);
         return db;
     }
-    internal static double Trim(IReadOnlyList<Bell> bands)
+    // Leave the first 3 dB of boost alone and take back only the rest. Holding back
+    // the whole peak made a small bass boost sound like a volume cut. Very loud
+    // music can clip by up to 3 dB in the boosted range. Adding zero avoids -0.
+    internal static double Trim(IReadOnlyList<Bell> bands)=>Math.Min(0,Math.Round(FullTrim(bands)+3.3,1))+0.0;
+    // The rule up to 0.1.0.15: the whole peak and a 0.3 dB margin. The player and
+    // curves already in Windows still use it.
+    internal static double FullTrim(IReadOnlyList<Bell> bands)
     {
         double peak=0;
         if(!bands.Any(b=>b.Db>0))return 0;
@@ -95,6 +101,8 @@ internal interface IEqOutput
     bool IsNative=>false;
     string? Describe(string side,bool bypassed)=>null;
     bool Enabled {get;}
+    // The last read found an automatic curve playing at the older, lower volume.
+    bool Outdated=>false;
     void Apply(EqSettings? settings);
 }
 
@@ -109,19 +117,36 @@ internal sealed class ApoLink(string path):IEqOutput
     const string Header=Original+"# Phase EQ ";
     string expected=Original;
     public bool Enabled=>expected!=Original;
-    static string Config(EqSettings settings)=>Header+JsonSerializer.Serialize(settings)+"\r\n"+Equalizer.Filters(settings);
+    public bool Outdated {get;private set;}
+    static string Text(EqSettings stored,double gain)=>
+        Header+JsonSerializer.Serialize(stored)+"\r\n"+Equalizer.Filters(stored with {Preamp=gain});
+    // The player rejects an automatic curve whose volume breaks its own rule.
+    // Store the volume outright whenever the two rules disagree.
+    static string Config(EqSettings settings)
+    {
+        double gain=settings.Gain;
+        bool differs=settings.Preamp==null && gain>=-24 && gain!=Equalizer.FullTrim(settings.Bands);
+        return Text(differs?settings with {Preamp=gain}:settings,gain);
+    }
     public EqSettings? Read()
     {
         var text=Encoding.UTF8.GetString(File.ReadAllBytes(path));
         EqSettings? settings=null;
+        bool outdated=false;
         if(text!=Original)
         {
             if(!text.StartsWith(Header,StringComparison.Ordinal))throw new IOException("Unrecognized APO configuration");
             settings=JsonSerializer.Deserialize<EqSettings>(text[Header.Length..].Split('\r')[0]);
-            if(settings==null || text!=Config(settings))
-                throw new IOException("Edited APO configuration");
+            if(settings==null)throw new IOException("Edited APO configuration");
+            double gain=Equalizer.Trim(settings.Bands),full=Equalizer.FullTrim(settings.Bands);
+            if(text!=Config(settings))
+            {
+                outdated=settings.Preamp==null && text==Text(settings,full);
+                if(!outdated)throw new IOException("Edited APO configuration");
+            }
+            else if(settings.Preamp==gain && gain!=full)settings=settings with {Preamp=null};
         }
-        expected=text;
+        expected=text;Outdated=outdated;
         return settings;
     }
     public void Apply(EqSettings? settings)
@@ -139,7 +164,7 @@ internal sealed class ApoLink(string path):IEqOutput
             // Windows reports an open reader on the target as access denied.
             try{File.Move(stage,path,true);}
             catch(Exception e) when(e is UnauthorizedAccessException || InUse(e)){throw new OutputBusyException(e);}
-            expected=next;
+            expected=next;Outdated=false;
         }
         finally
         {

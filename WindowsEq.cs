@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Windows;
 using Microsoft.Win32;
 
 namespace Phase;
@@ -29,8 +30,9 @@ internal static class NativeProfile
         var bands=Enumerable.Range(0,count).Select(i=>new Bell(BitConverter.ToDouble(data,16+24*i),
             BitConverter.ToDouble(data,24+24*i),BitConverter.ToDouble(data,32+24*i))).ToArray();
         if(!Equalizer.Valid(bands))throw new InvalidDataException("Unknown EQ curve");
-        // The payload holds the final gain. Matching the automatic value means automatic.
-        var settings=new EqSettings(bands,gain==Equalizer.Trim(bands)?null:gain);
+        // The payload holds the final gain. Matching an automatic value, under the
+        // present or the older rule, means automatic.
+        var settings=new EqSettings(bands,gain==Equalizer.Trim(bands) || gain==Equalizer.FullTrim(bands)?null:gain);
         return settings.Valid?settings:throw new InvalidDataException("Unknown EQ curve");
     }
     // FNV-1a, as the engine reports it.
@@ -44,12 +46,60 @@ internal static class NativeProfile
 
 internal enum EqHealth{Unknown,Idle,Running,Waiting,SwitchedOff,NotUsed,Lost}
 
-internal record OutputRow(string Name,bool Default,bool Editing,bool Attached)
+internal record OutputRow(string Id,string Name,bool Default,bool Editing,bool Attached,bool Movable=false)
 {
+    public string ActionName=>Editing?$"{Name}, selected":Name;
     public string Status=>string.Join(" · ",new[]{
-        Default?"Windows default":null, Editing?"Editing":null,
-        Attached?"Phase attached":"No Phase engine"
+        Attached?"Phase is on this one":"Phase is not on this one",
+        Default?"Windows plays here":null, Editing?"Open in this window":null
     }.OfType<string>());
+}
+
+// Puts Phase on every output once, with the script kept beside the engine, where only
+// administrators can change it. After that, switching outputs needs no setup.
+// Tests replace every step that touches Windows.
+internal class OutputSetup
+{
+    static string PowerShell=>Path.Combine(Environment.SystemDirectory,@"WindowsPowerShell\v1.0\powershell.exe");
+    internal virtual bool On(string id)=>WindowsOutput.Attached(id);
+    internal virtual string? Playing()=>WindowsOutput.Default();
+    internal virtual WindowsOutput? Open(string id)=>WindowsOutput.Find(id) is {} found && found.Id==id?found:null;
+    internal virtual EqLibrary Library(WindowsOutput output)=>new(Local.Root,output.Drafts);
+    internal virtual bool Confirm(Window owner,string text)=>MessageBox.Show(owner,text,"Phase EQ",
+        MessageBoxButton.OKCancel,MessageBoxImage.Question)==MessageBoxResult.OK;
+
+    // Ask before anyone sees a permission prompt. This only reads.
+    internal virtual async Task<string?> Refusal(string id)
+    {
+        if(WindowsOutput.Adder is not {} script)return "Phase’s setup on this PC needs an update first.";
+        var start=new ProcessStartInfo(PowerShell){UseShellExecute=false,CreateNoWindow=true,
+            RedirectStandardOutput=true,StandardOutputEncoding=System.Text.Encoding.UTF8};
+        // Started from PowerShell 7, the older one would inherit modules it cannot load.
+        start.Environment.Remove("PSModulePath");
+        foreach(var part in new[]{"-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-Command",
+            "[Console]::OutputEncoding=[Text.Encoding]::UTF8;try{$null=& '"+script.Replace("'","''")+
+            "' -Stage Plan -Endpoint '"+WindowsOutput.Endpoint(id)+"'}catch{$_.Exception.Message;exit 3}"})start.ArgumentList.Add(part);
+        using var plan=Process.Start(start)!;
+        string text=(await plan.StandardOutput.ReadToEndAsync()).Trim();
+        await plan.WaitForExitAsync();
+        return plan.ExitCode switch{0=>null,3 when text.Length>0=>text,_=>"Couldn’t check this device."};
+    }
+    // False only when the permission prompt was declined.
+    internal virtual async Task<bool> Add(string id)=>
+        await Elevate(WindowsOutput.Adder!,$"-Stage Add -Endpoint {WindowsOutput.Endpoint(id)} -RestartAudio")!=null;
+    internal virtual bool Play(string id)=>WindowsOutput.Play(id);
+    internal static async Task<int?> Elevate(string script,string arguments)
+    {
+        try
+        {
+            using var run=Process.Start(new ProcessStartInfo(PowerShell,
+                $"-NoProfile -ExecutionPolicy Bypass -File \"{script}\" {arguments}")
+                {UseShellExecute=true,Verb="runas",WindowStyle=ProcessWindowStyle.Hidden})!;
+            await run.WaitForExitAsync();
+            return run.ExitCode;
+        }
+        catch(System.ComponentModel.Win32Exception){return null;}
+    }
 }
 
 // The Phase engine on one Windows output. Each call opens the output afresh, so
@@ -68,13 +118,14 @@ internal sealed class WindowsOutput(Func<IMMDevice> open,string id,string name,s
     int suspect;
     public bool IsNative=>true;
     public bool Enabled {get;private set;}
+    public bool Outdated {get;private set;}
     internal EqHealth Health {get;private set;}
     internal string? Elsewhere {get;private set;}
     internal string Name=>name;
     internal string Id=>id;
-    internal static OutputRow Describe(string id,string name,string? current,string? editing,bool attached)=>
-        new(name,string.Equals(id,current,StringComparison.OrdinalIgnoreCase),
-            string.Equals(id,editing,StringComparison.OrdinalIgnoreCase),attached);
+    internal static OutputRow Describe(string id,string name,string? current,string? editing,bool attached,bool movable=false)=>
+        new(id,name,string.Equals(id,current,StringComparison.OrdinalIgnoreCase),
+            string.Equals(id,editing,StringComparison.OrdinalIgnoreCase),attached,movable);
 
     // Enumerate only on demand. Registry state can lag after a device reconnects.
     internal static OutputRow[] Outputs(string? editing)
@@ -84,6 +135,7 @@ internal sealed class WindowsOutput(Func<IMMDevice> open,string id,string name,s
         try
         {
             var current=Default();
+            bool movable=Adder!=null;
             devices=all.EnumAudioEndpoints(0,1); // active playback devices
             var rows=new List<OutputRow>();
             int count=devices.GetCount();
@@ -93,11 +145,13 @@ internal sealed class WindowsOutput(Func<IMMDevice> open,string id,string name,s
                 try
                 {
                     string key=device.GetId();
-                    rows.Add(Describe(key,DeviceName(device,key),current,editing,Attached(key)));
+                    rows.Add(Describe(key,DeviceName(device,key),current,editing,Attached(key),movable));
                 }
                 finally{Free(device);}
             }
-            return rows.OrderByDescending(r=>r.Default).ThenBy(r=>r.Name).ToArray();
+            // Drop the driver's name unless two devices need it to tell them apart.
+            return rows.Select(r=>rows.Count(o=>Short(o.Name)==Short(r.Name))==1?r with {Name=Short(r.Name)}:r)
+                .OrderByDescending(r=>r.Default).ThenBy(r=>r.Name).ToArray();
         }
         finally{Free(devices);Free(all);}
     }
@@ -113,8 +167,11 @@ internal sealed class WindowsOutput(Func<IMMDevice> open,string id,string name,s
         }
         catch(COMException){ /* Some drivers only supply the short label. */ }
         finally{PropVariantClear(ref value);Free(properties);}
-        return Label(key);
+        return Kind(key);
     }
+    // "Headphones (WH-1000XM3)" helps. "Speakers (High Definition Audio Device)" does not.
+    internal static string Short(string name)=>System.Text.RegularExpressions.Regex.Replace(name,
+        @"^(.+?) \(.*\bAudio\b.*\b(Device|Adapter|Controller)\)$","$1");
     // Kept beside the engine by audio/Attach.ps1, where only administrators can change it.
     internal static string? Remover
     {
@@ -125,26 +182,50 @@ internal sealed class WindowsOutput(Func<IMMDevice> open,string id,string name,s
             return File.Exists(path)?path:null;
         }
     }
+    // Setups made when Phase could hold only one output keep an older script.
+    internal static string? Adder
+    {
+        get
+        {
+            try{return Remover is {} script && File.ReadAllText(script).Contains("'Add'")?script:null;}
+            catch(Exception e) when(e is IOException or UnauthorizedAccessException){return null;}
+        }
+    }
+    internal static string Endpoint(string id)=>Guid.Parse(id[Prefix.Length..]).ToString("B");
     static string? Engine=>Registry.GetValue($@"HKEY_LOCAL_MACHINE\SOFTWARE\Classes\CLSID\{Effect}\InprocServer32",null,null) as string;
 
-    // Only the output Windows is playing to now, and only while Phase holds its
-    // stream slot. Other outputs keep using Equalizer APO.
-    internal static WindowsOutput? Find()
+    // The output picked in this window, or else the one Windows is playing to now.
+    // Only while Phase holds its stream slot. Others keep using Equalizer APO.
+    internal static WindowsOutput? Find(string? picked=null)
     {
         try
         {
-            if(Engine is not {} engine || Default() is not {} id || !Attached(id))return null;
+            if(Engine is not {} engine || (picked!=null && Attached(picked)?picked:Default()) is not {} id || !Attached(id))return null;
             return new(()=>Open(id),id,Label(id),engine);
         }
         catch(Exception e) when(e is COMException or IOException or UnauthorizedAccessException or System.Security.SecurityException){return null;}
     }
     internal string Drafts=>Directory.CreateDirectory(Path.Combine(Local.Root,"Outputs",id[Prefix.Length..].Trim('{','}'))).FullName;
-    static bool Attached(string id)=>id.StartsWith(Prefix,StringComparison.Ordinal) && string.Equals(
+    internal static bool Attached(string id)=>id.StartsWith(Prefix,StringComparison.Ordinal) && string.Equals(
         Registry.GetValue($@"HKEY_LOCAL_MACHINE\{Render}{id[Prefix.Length..]}\FxProperties","{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},5",null) as string,
         Effect,StringComparison.OrdinalIgnoreCase);
-    static string Label(string id)=>Registry.GetValue($@"HKEY_LOCAL_MACHINE\{Render}{id[Prefix.Length..]}\Properties",
-        "{a45c254e-df1c-4efd-8020-67d146a850e0},2",null) as string is {Length:>0} text?text:"this output";
-    static string? Default()
+    // Ask Windows, as the list does. The stored adapter name of Bluetooth headphones
+    // can be the laptop's own sound chip.
+    internal static string Label(string id)
+    {
+        IMMDeviceEnumerator? all=null;IMMDevice? device=null;
+        try
+        {
+            all=(IMMDeviceEnumerator)new MMDeviceEnumerator();
+            device=all.GetDevice(id);
+            return Short(DeviceName(device,id));
+        }
+        catch(Exception e) when(e is COMException or ArgumentException or IOException){return Kind(id);}
+        finally{Free(device);Free(all);}
+    }
+    static string Kind(string id)=>Registry.GetValue($@"HKEY_LOCAL_MACHINE\{Render}{id[Prefix.Length..]}\Properties",
+        "{a45c254e-df1c-4efd-8020-67d146a850e0},2",null) as string is {Length:>0} text?text:"this device";
+    internal static string? Default()
     {
         var all=(IMMDeviceEnumerator)new MMDeviceEnumerator();
         IMMDevice? device=null;
@@ -154,6 +235,25 @@ internal sealed class WindowsOutput(Func<IMMDevice> open,string id,string name,s
             return device.GetId();
         }
         finally{Free(device);Free(all);}
+    }
+    // Make this the device Windows plays to. The calls device (role 2) is left alone.
+    // Believe Windows' answer afterwards, not the undocumented call.
+    internal static bool Play(string id)
+    {
+        IPolicyConfig? policy=null;
+        try
+        {
+            policy=(IPolicyConfig)new PolicyConfigClient();
+            if(policy.SetDefaultEndpoint(id,0)!=0 || policy.SetDefaultEndpoint(id,1)!=0)return false;
+            for(int i=0;i<20;i++)
+            {
+                if(string.Equals(Default(),id,StringComparison.OrdinalIgnoreCase))return true;
+                Thread.Sleep(50);
+            }
+            return false;
+        }
+        catch(Exception e) when(e is COMException or InvalidCastException or ArgumentException or IOException){return false;}
+        finally{Free(policy);}
     }
     static IMMDevice Open(string id)
     {
@@ -175,8 +275,12 @@ internal sealed class WindowsOutput(Func<IMMDevice> open,string id,string name,s
         var device=open();
         try{expected=Load(device);}finally{Free(device);}
         Enabled=expected!=null && !expected.SequenceEqual(flat);
+        Outdated=false;
         if(!Enabled)return null;
-        return hint is {Valid:true} && NativeProfile.Encode(hint).SequenceEqual(expected!)?hint:NativeProfile.Decode(expected!);
+        if(hint is {Valid:true} && NativeProfile.Encode(hint).SequenceEqual(expected!))return hint;
+        var found=NativeProfile.Decode(expected!);
+        Outdated=!NativeProfile.Encode(found).SequenceEqual(expected!);
+        return found;
     }
     public void Apply(EqSettings? settings)
     {
@@ -191,7 +295,7 @@ internal sealed class WindowsOutput(Func<IMMDevice> open,string id,string name,s
             if(!Same(Load(device),next))throw new IOException("Windows did not keep the change");
         }
         finally{Free(device);}
-        expected=next;Enabled=active;
+        expected=next;Enabled=active;Outdated=false;
         written=Environment.TickCount64;
     }
     static bool Same(byte[]? a,byte[]? b)=>(a??flat).AsSpan().SequenceEqual(b??flat);
@@ -279,15 +383,15 @@ internal sealed class WindowsOutput(Func<IMMDevice> open,string id,string name,s
     }
     public string Describe(string side,bool bypassed)
     {
-        if(Elsewhere!=null)return $"Edits apply to {name}. Sound is going to {Elsewhere}.";
-        if(!Enabled)return bypassed?"Bypassed · Click power to resume.":$"Phase is ready on {name}.";
+        if(Elsewhere!=null)return $"You’re changing {name}, but Windows is playing through {Elsewhere}.";
+        if(!Enabled)return bypassed?"EQ is off. You’re hearing the original sound.":"No changes yet. You’re hearing the original sound.";
         return Health switch{
-            EqHealth.Running=>$"{side} is playing on {name} · Stays on after closing",
-            EqHealth.Idle=>$"{side} is set on {name} · Starts when something plays",
-            EqHealth.Waiting=>$"{side} is saved, but Windows is still playing an older curve.",
-            EqHealth.SwitchedOff=>$"{side} is saved, but audio enhancements are off for {name} in Windows.",
-            EqHealth.NotUsed=>$"{side} is saved, but Windows is playing sound on {name} without Phase.",
-            _=>$"{side} is saved on {name} · Can’t confirm Windows is using it"};
+            EqHealth.Running=>$"Version {side} is working. It stays on after you close this window.",
+            EqHealth.Idle=>$"Version {side} is ready. It starts when something plays.",
+            EqHealth.Waiting=>$"Version {side} is saved, but Windows is still playing an older one.",
+            EqHealth.SwitchedOff=>$"Version {side} is saved, but audio enhancements are off for {name} in Windows.",
+            EqHealth.NotUsed=>$"Version {side} is saved, but {name} is playing without Phase.",
+            _=>$"Version {side} is saved, but Phase can’t tell if Windows is using it."};
     }
 
     static byte[]? Load(IMMDevice device)
@@ -351,6 +455,24 @@ internal interface IMMDeviceEnumerator
     IMMDeviceCollection EnumAudioEndpoints(int flow,int state);
     [PreserveSig] int GetDefaultAudioEndpoint(int flow,int role,out IMMDevice? device);
     IMMDevice GetDevice([MarshalAs(UnmanagedType.LPWStr)] string id);
+}
+// Undocumented. Windows has no public way to choose the playback device, so audio
+// switchers share this one. Only the last method is used. The rest hold its place.
+[ComImport,Guid("870AF99C-171D-4F9E-AF0D-E63DF40C2BC9")] internal class PolicyConfigClient;
+[ComImport,Guid("F8679F50-850A-41CF-9C72-430F290290C8"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+internal interface IPolicyConfig
+{
+    void GetMixFormat();
+    void GetDeviceFormat();
+    void ResetDeviceFormat();
+    void SetDeviceFormat();
+    void GetProcessingPeriod();
+    void SetProcessingPeriod();
+    void GetShareMode();
+    void SetShareMode();
+    void GetPropertyValue();
+    void SetPropertyValue();
+    [PreserveSig] int SetDefaultEndpoint([MarshalAs(UnmanagedType.LPWStr)] string id,int role);
 }
 [ComImport,Guid("0BD7A1BE-7A1A-44DB-8397-CC5392387B5E"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 internal interface IMMDeviceCollection

@@ -19,12 +19,12 @@ public partial class EqShelf:UserControl
         bool menu=save==null;
         Header.Visibility=Entry.Visibility=menu?Visibility.Collapsed:Visibility.Visible;
         Factory.Visibility=menu?Visibility.Visible:Visibility.Collapsed;
-        Title.Text=name.Length==0?"Save curve":"Save curve as";
+        Title.Text=name.Length==0?"Save this sound":"Save this sound as";
         Backdrop.Background=menu?System.Windows.Media.Brushes.Transparent:
             new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(150,6,9,13));
         Card.VerticalAlignment=menu?VerticalAlignment.Top:VerticalAlignment.Center;
         Card.HorizontalAlignment=menu?HorizontalAlignment.Left:HorizontalAlignment.Center;
-        Card.Margin=menu?new Thickness(0,38,0,0):new Thickness(6);
+        Card.Margin=menu?new Thickness(0,80,0,0):new Thickness(6);
         Card.Padding=new Thickness(menu?6:14);
         BuiltIn.Children.Clear();Choices.Children.Clear();
         Scroller.ScrollToTop();
@@ -72,7 +72,7 @@ public partial class EqShelf:UserControl
     {
         var row=new DockPanel();
         var count=new TextBlock{VerticalAlignment=VerticalAlignment.Center,FontSize=11,
-            Text=bands.Length==1?"1 band":$"{bands.Length} bands",Margin=new Thickness(8,0,0,0)};
+            Text=bands.Length==1?"1 dot":$"{bands.Length} dots",Margin=new Thickness(8,0,0,0)};
         count.SetResourceReference(ForegroundProperty,"Soft");DockPanel.SetDock(count,Dock.Right);
         row.Children.Add(count);
         var preview=new System.Windows.Shapes.Polyline{Width=54,Height=20,StrokeThickness=1.6,Margin=new Thickness(0,0,11,0)};
@@ -96,8 +96,8 @@ public partial class EqShelf:UserControl
         replacing=false;
         Confirm.Content="Save";
         Confirm.IsEnabled=!string.IsNullOrWhiteSpace(CurveName.Text);
-        Message.Text=pending==null?(entries.Count==0?"  Use Save to keep your first curve.":""):
-            entries.Count==0?"Give this curve a name.":"Name a new curve or pick one to replace.";
+        Message.Text=pending==null?(entries.Count==0?"  None yet. Press Save to keep this one.":""):
+            entries.Count==0?"Give this sound a name.":"Type a new name or pick one to replace.";
     }
     void Submit(object sender,RoutedEventArgs e)
     {

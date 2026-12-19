@@ -19,17 +19,22 @@ For an isolated UI check, use `dotnet bin/eq/PhaseEQ.dll --test` instead of laun
 
 | To | Use |
 | --- | --- |
-| Shape a band | Drag vertically for gain, Alt-drag for frequency, scroll for width |
+| Shape a band | Drag its dot vertically for loudness (gain), Alt-drag for pitch (frequency), scroll for sharpness (Q) |
 | Make a precise change | Hold Shift or enter Hz, dB and Q directly |
-| Compare two curves | Ctrl+1 and Ctrl+2 |
-| Reset a band's gain | Double-click its point |
-| Add or remove a band | Use **+ Band** or right-click a point |
+| Compare two versions | **A** and **B**, or Ctrl+1 and Ctrl+2 |
+| Reset a dot's loudness | Double-click it |
+| Add or remove a dot | Use **+ Add dot** or right-click |
+| Change the overall volume (preamp) | Open **Volume** at the top right. Auto ignores the first 3 dB of boost and takes back the rest, so very loud music can clip by up to 3 dB. Set it lower to rule that out |
 
 ## What changes your sound?
 
-Open **Outputs** beside A/B for a read-only snapshot of Windows playback devices. **Windows default** and **Editing** can differ if you switch devices while the editor is open. **Phase attached** describes registration. The main status line reports processing. Reopen the list to refresh, or run `dotnet bin/eq/PhaseEQ.dll --outputs` to check devices without opening a window.
+The top row names the device Phase is changing and says whether EQ is on. Click the **Device** button to see the connected Windows playback devices. A tick marks the one this window is changing. Click another to switch your sound and the window to it. Each device keeps its own curve, so a new one starts flat. If you pick a device in Windows, or headphones connect, the window follows.
 
-The editor can preview curves and copy filters without an engine. On a configured output it can control [Equalizer APO](https://sourceforge.net/projects/equalizerapo/) or the native Phase engine. Edits can affect every app using that output and persist after the window closes. Use the power button to bypass EQ before closing if you want the original sound.
+Phase is set up on all your devices at once, including known ones that are unplugged. The first click on a device without Phase asks you, then Windows asks for permission and sound cuts out for a moment. After that, only a device Windows has never seen before asks again. A device that can't take Phase is left unchanged and doesn't hold up the others.
+
+Picking a device, including the ticked one, makes it the Windows playback device once Phase is there. The device used for calls stays the same. Windows has no documented way to do this, so a future update could break it. Phase then asks you to pick the device in Windows. If sound is going elsewhere, the status line at the bottom of the window says so. That line also reports whether Phase is processing. **Remove Phase…** in the same list puts the original sound back on every device. Reopen the list to refresh, or run `dotnet bin/eq/PhaseEQ.dll --outputs` to check devices without opening a window.
+
+The editor can preview curves and copy filters without an engine. On a configured output it can control [Equalizer APO](https://sourceforge.net/projects/equalizerapo/) or the native Phase engine. Edits can affect every app using that output and persist after the window closes. Turn **EQ off** before closing if you want the original sound.
 
 **Building the editor does not install a system audio effect.** The native engine has processed live audio on one ARM64 laptop. Broader device support, restart, sleep and recovery still need testing. There is no general-purpose native installer in this release.
 

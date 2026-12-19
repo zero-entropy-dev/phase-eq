@@ -1,20 +1,20 @@
 <UserControl x:Class="Phase.EqPreamp" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
- FontFamily="Consolas" FontSize="12" Visibility="Collapsed" KeyboardNavigation.TabNavigation="Cycle" PreviewKeyDown="Keys" Foreground="{DynamicResource Ink}">
+ FontFamily="Segoe UI" FontSize="13" Visibility="Collapsed" KeyboardNavigation.TabNavigation="Cycle" PreviewKeyDown="Keys" Foreground="{DynamicResource Ink}">
  <Grid>
   <Border Background="Transparent" MouseDown="Dismiss"/>
-  <Border x:Name="Card" VerticalAlignment="Top" HorizontalAlignment="Right" Width="288" Margin="0,38,0,0" Padding="14,12"
+  <Border x:Name="Card" VerticalAlignment="Top" HorizontalAlignment="Right" Width="288" Margin="0,80,0,0" Padding="14,12"
           Background="{DynamicResource Panel}" BorderBrush="{DynamicResource Rail}" BorderThickness="1" CornerRadius="9" PreviewMouseWheel="Wheel">
    <StackPanel>
     <DockPanel>
-     <Button x:Name="Auto" DockPanel.Dock="Right" Content="Auto" Padding="9,5" Margin="12,0,0,0" Click="Automatic" ToolTip="Follow the recommended preamp"/>
+     <Button x:Name="Auto" DockPanel.Dock="Right" Content="Auto" Padding="9,5" Margin="12,0,0,0" Click="Automatic" ToolTip="Let Phase set the volume"/>
      <TextBlock DockPanel.Dock="Right" Text="dB" Foreground="{DynamicResource Soft}" Margin="6,0,0,0" VerticalAlignment="Center"/>
      <TextBox x:Name="ValueBox" Width="64" DockPanel.Dock="Right" FontFamily="Consolas" FontSize="13" TextAlignment="Center" VerticalContentAlignment="Center"
-              AutomationProperties.Name="Preamp in decibels" GotKeyboardFocus="SelectValue" LostKeyboardFocus="FinishValue"
+              AutomationProperties.Name="Overall volume in decibels" GotKeyboardFocus="SelectValue" LostKeyboardFocus="FinishValue"
               Foreground="{DynamicResource Ink}" Background="{DynamicResource Base}" CaretBrush="{DynamicResource Second}" Padding="4" BorderThickness="1" BorderBrush="{DynamicResource Rail}"/>
-     <TextBlock Text="PREAMP" VerticalAlignment="Center" Foreground="{DynamicResource Soft}"/>
+     <TextBlock Text="Overall volume" VerticalAlignment="Center" Foreground="{DynamicResource Soft}"/>
     </DockPanel>
     <Slider x:Name="Level" Margin="0,10,0,0" Height="26" Minimum="-24" Maximum="6" SmallChange=".1" LargeChange="1" TickFrequency=".1"
-            IsSnapToTickEnabled="True" IsMoveToPointEnabled="True" ValueChanged="Moved" AutomationProperties.Name="Preamp">
+            IsSnapToTickEnabled="True" IsMoveToPointEnabled="True" ValueChanged="Moved" AutomationProperties.Name="Overall volume (preamp)">
      <Slider.Template><ControlTemplate TargetType="Slider">
       <Grid Background="Transparent">
        <Border Height="4" Margin="6,0" Background="{DynamicResource Rail}" CornerRadius="2"/>

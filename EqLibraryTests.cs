@@ -27,21 +27,21 @@ public partial class MainWindow
         var flat=Curve.Bands;
         Curve.SelectBand(0);
         FillEqMenu(menu,center);
-        check(Curve.Selected==5 && !eqTimer.IsEnabled && !ActionItem("Reset gain").IsEnabled &&
+        check(Curve.Selected==5 && !eqTimer.IsEnabled && !ActionItem("Reset loudness").IsEnabled &&
             Curve.Bands.SequenceEqual(flat),"Right-click targets the actual handle without an edit");
-        Click("Remove band");
+        Click("Remove dot");
         check(Curve.Bands.SequenceEqual(flat.Where(b=>b.Hz!=1000)),"Remove only the right-clicked band");
         int selection=Curve.Selected;
         var blank=new Point(center.X,20);
         FillEqMenu(menu,blank);
-        check(Curve.Selected==selection && !menu.Items.OfType<MenuItem>().Any(i=>Equals(i.Header,"Remove band")),
+        check(Curve.Selected==selection && !menu.Items.OfType<MenuItem>().Any(i=>Equals(i.Header,"Remove dot")),
             "Blank space cannot remove the selected band");
-        Click("Add band");
+        Click("Add dot");
         check(Curve.Bands.SequenceEqual(flat),"Insert a neutral band at the clicked frequency");
         Curve.ReplaceSelected(new Bell(1000,4,.6));
-        FillEqMenu(menu,null);Click("Reset gain");
+        FillEqMenu(menu,null);Click("Reset loudness");
         check(Curve.Current==new Bell(1000,0,.6),"Reset gain preserves width and frequency");
-        FillEqMenu(menu,null);Click("Reset width");
+        FillEqMenu(menu,null);Click("Reset sharpness");
         ApplyEq(null,EventArgs.Empty);
         check(Curve.Bands.SequenceEqual(flat) && Bar.EqChange.Text=="Saved","Reset width restores the original curve");
     }
@@ -84,18 +84,61 @@ public partial class MainWindow
         TrimPanel.ValueBox.Text="0";
         TrimPanel.Close(true);
         check(Curve.Preamp==0 && Bar.EqChange.Text=="Unsaved","A manual zero is distinct from automatic gain");
-        Curve.ReplaceSelected(Curve.Current!.Value with {Db=3});
+        Curve.ReplaceSelected(Curve.Current!.Value with {Db=6});
         ApplyEq(null,EventArgs.Empty);
         check(Curve.Settings.Gain==0 && Curve.Settings.Shaped,"Manual zero holds through a boost");
         EqTrim.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        check(TrimPanel.Detail.Text.Contains("clip"),"Warn when manual gain exceeds the recommendation");
+        check(TrimPanel.Detail.Text.Contains("may distort"),"Warn when manual gain exceeds the recommendation");
         TrimPanel.Auto.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         TrimPanel.Close(true);
-        check(Curve.Preamp==null && Curve.Settings.Gain< -3,"Auto restores adaptive headroom");
+        check(Curve.Preamp==null && Curve.Settings.Gain==-3,"Auto takes back only the boost past 3 dB");
         LoadTestCurve("Quiet");
         check(Curve.Preamp==-5.5 && Curve.Bands.SequenceEqual(flat),"Named curve restores the saved preamp");
         EqPreset("Flat");
         check(Curve.Preamp==null && link?.Enabled!=true,"Built-in Flat restores automatic unity");
+    }
+    void TestAutoVolume(Action<bool,string> check,string root)
+    {
+        static Bell[] One(double db)=>[new(1000,db,1)];
+        double last=0;
+        for(double db=-12;db<=12;db+=.25)
+        {
+            double now=Equalizer.Trim(One(db)),most=Math.Max(0,db-3);
+            if(double.IsNegative(now) && now==0 || now>last || last-now>.31 || -now<most-1e-9 || -now>most+.11)
+                throw new Exception($"Automatic volume {now} for {db} dB");
+            last=now;
+        }
+        check(Equalizer.Trim(One(3))==0 && Equalizer.Trim(One(6))==-3 && Equalizer.Trim(Enumerable.Repeat(One(3)[0],3).ToArray()) is >=-6.1 and <=-6,
+            "Automatic volume ignores the first 3 dB and counts overlapping boosts");
+        var boost=One(6);
+        // A curve from an older version is still automatic and moves to the new volume once opened.
+        check(NativeProfile.Decode(NativeProfile.Encode(new(boost,-6.3))).Preamp==null &&
+            NativeProfile.Decode(NativeProfile.Encode(new(boost))).Preamp==null &&
+            NativeProfile.Decode(NativeProfile.Encode(new(boost,-4))).Preamp==-4,"Native curves from both rules open in Auto");
+        string path=Path.Combine(root,"volume.txt"),bands=System.Text.Json.JsonSerializer.Serialize(boost);
+        const string filter="Filter: ON PK Fc 1000 Hz Gain 6 dB Q 1\r\n";
+        File.WriteAllText(path,ApoLink.Original+"# Phase EQ "+bands+"\r\nPreamp: -6.3 dB\r\n"+filter);
+        var (original,kept)=(link,curves);
+        string folder=Directory.CreateDirectory(Path.Combine(root,"volume")).FullName;
+        foreach(var old in Directory.GetFiles(folder))File.Delete(old);
+        try
+        {
+            var output=new ApoLink(path);link=output;
+            StartEditor(new EqLibrary(folder),output.Read(),true);
+            // This is the form the older player accepts: the volume written out as a chosen one.
+            check(Curve.Preamp==null && !output.Outdated && File.ReadAllText(path)==ApoLink.Original+
+                "# Phase EQ {\"Bands\":"+bands+",\"Preamp\":-3}\r\nPreamp: -3.0 dB\r\n"+filter,
+                "An older automatic curve opens at the new volume in a form the player can read");
+            check(new ApoLink(path).Read() is {Preamp:null},"The new automatic curve reopens in Auto");
+            Curve.SetPreamp(-3);ApplyEq(null,EventArgs.Empty);SaveEqDraft();
+            StartEditor(curves,new ApoLink(path).Read(),true);
+            check(Curve.Preamp==-3,"A chosen volume equal to Auto stays chosen");
+            File.WriteAllText(path,ApoLink.Original+"# Phase EQ "+bands+"\r\nPreamp: -5.0 dB\r\n"+filter);
+            bool refused=false;
+            try{new ApoLink(path).Read();}catch(IOException){refused=true;}
+            check(refused,"A volume from neither rule is still refused");
+        }
+        finally{link=original;StartEditor(kept,null,false);}
     }
     void TestComparison(Action<bool,string> check,string root)
     {
@@ -274,6 +317,7 @@ public partial class MainWindow
         check(Bar.EqChange.Text=="Saved" && Curve.Bands.SequenceEqual(warm),"Load handles matching preset and saved names");
         ResetPreset("Flat");ApplyEq(null,EventArgs.Empty);
         TestPreamp(check);
+        TestAutoVolume(check,root);
         TestComparison(check,root);
     }
 }
