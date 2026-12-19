@@ -42,6 +42,7 @@ The editor can preview curves and copy filters without an engine. On a configure
 
 - [Editor](Equaliser/PhaseEQ.csproj) · WPF, a [custom curve display](EqCurve.cs), named presets and separate A/B drafts.
 - [Audio engine](audio/engine.h) · Up to 16 bell filters, preamp and short transitions between curves. Windows hosts the effect, so the editor can close.
+- [Native editor](native/README.md) · The whole editor without .NET. Built from source for now, with no installer.
 - [Native tests](audio/README.md) · Build the engine and measure its response without changing a playback device.
 
 When reporting an issue, include the Windows build, CPU architecture, output model, audio engine and steps to reproduce. Leave out device IDs and personal paths.
