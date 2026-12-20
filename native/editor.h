@@ -1,25 +1,24 @@
 #pragma once
 #include "library.h"
+#include "text.h"
 
 // Everything the window does, without the window: which device, which sound, A and B,
 // undo, saving, and what Windows has been told. Tests drive it with a pretend PC.
 namespace phase {
-constexpr unsigned IdMax=128, TextMax=256, BytesMax=MaxProfileBytes;
+constexpr unsigned IdMax=128, BytesMax=MaxProfileBytes;
 
 // The bytes the engine reads. The same on every PC and in every language.
 inline unsigned encode(const Settings& s,BYTE (&out)[BytesMax]) {
-    const double level=gain(s);
-    memcpy(out,"PEQ1",4);memcpy(out+4,&s.count,4);memcpy(out+8,&level,8);
-    memcpy(out+16,s.bands,sizeof(Band)*s.count);
-    return 16+24*s.count;
+    Profile p={s.count,gain(s),{}};
+    memcpy(p.bands,s.bands,sizeof(Band)*s.count);
+    return pack(p,out);
 }
 inline bool decode(const BYTE* in,unsigned size,Settings& s) {
+    Profile p;
     s=Settings();
-    if(size<16 || memcmp(in,"PEQ1",4))return false;
-    memcpy(&s.count,in+4,4);
-    if(s.count>MaxBands || size!=16+24*s.count){s.count=0;return false;}
-    memcpy(&s.preamp,in+8,8);
-    memcpy(s.bands,in+16,sizeof(Band)*s.count);
+    if(!unpack(p,in,size))return false;
+    s.count=p.count;s.preamp=p.trim;
+    memcpy(s.bands,p.bands,sizeof(Band)*s.count);
     if(!s.valid())return false;
     // Windows holds only the final volume. One that an older version chose by itself goes back to 0.
     s.manual=s.preamp!=0 && !oldAutomatic(s);
@@ -103,10 +102,10 @@ public:
     bool edited(bool step=false) {
         const Settings now=curve.settings();
         if(now.is(previous))return false;
-        const bool joined=(step && stepping && pc->ticks()-steppedAt<700) || (inDrag && (curve.dragging || ending));
+        const bool joined=(step && stepping && pc->ticks()-steppedAt<700) || (inDrag && (curve.dragging || curve.sliding || ending));
         if(!joined){undos->push(previous);redos->count=0;}
         stepping=step;steppedAt=pc->ticks();
-        inDrag=curve.dragging;
+        inDrag=curve.dragging || curve.sliding; // One slide of the volume is one undo, like a drag.
         previous=now;
         notice[0]=0;canUndoNotice=false;
         if(!now.is(shown))pending=true;
@@ -249,6 +248,26 @@ public:
         if(library.forget(gone)!=Library::Saved::Ok){say(L"Couldn’t delete that sound.");return;}
         if(mine){name[0]=0;kept=false;unsaved=true;}
         swprintf(notice,TextMax,L"Deleted “%ls”.",gone);canUndoNotice=false;
+    }
+    // False when another sound already has that name.
+    bool rename(const wchar_t* which,const wchar_t* as) {
+        wchar_t was[NameMax];
+        copy(was,which);
+        const auto done=library.rename(was,as);
+        if(done==Library::Saved::Taken)return false;
+        if(done!=Library::Saved::Ok){say(L"Couldn’t rename that sound.");return true;}
+        const auto mine=[&](const wchar_t* n){return CompareStringOrdinal(was,-1,n,-1,TRUE)==CSTR_EQUAL;};
+        if(kept && mine(name)){copy(name,as);unsaved=true;}
+        if(hasOther && other.kept && mine(other.name)){copy(other.name,as);unsaved=true;}
+        swprintf(notice,TextMax,L"Renamed to “%ls”.",as);canUndoNotice=false;
+        return true;
+    }
+    // A sound from the clipboard. It has no name until someone saves it.
+    void paste(const Pasted& p) {
+        if(!p.ok){say(p.why);return;}
+        name[0]=0;kept=false;
+        use(p.sound);
+        copy(notice,p.why);canUndoNotice=true;
     }
     void say(const wchar_t* text){copy(notice,text);canUndoNotice=false;}
 

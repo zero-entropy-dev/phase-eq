@@ -12,9 +12,10 @@ $bytes=[IO.File]::ReadAllBytes($tested)
 $machine=[BitConverter]::ToUInt16($bytes,4+[BitConverter]::ToInt32($bytes,60))
 if($machine -ne $(if($X64){0x8664}else{0xAA64})){throw "That program is not for $arch"}
 # The last number is the build. Windows Installer ignores it for the product but replaces
-# an older program only with a higher one, so native/app.rc rises for every package.
-$fileVersion=(Get-Item -LiteralPath $tested).VersionInfo.FileVersion
-if($fileVersion -notmatch '^(\d+\.\d+\.\d+)\.\d+$'){throw 'The program has no version. Check native/app.rc'}
+# an older program only with a higher one, so native/version.h rises for every package.
+$about=(Get-Item -LiteralPath $tested).VersionInfo
+$fileVersion=$about.FileVersion
+if($fileVersion -notmatch '^(\d+\.\d+\.\d+)\.\d+$' -or $about.FileVersionRaw -ne [version]$fileVersion){throw 'The program has no clear version. Check native/version.h'}
 $version=$Matches[1]
 # Never change these two, or updates would install beside the old version.
 $upgrade='{DD090625-D859-4BF2-8343-FF1D0B52201B}'
@@ -135,6 +136,16 @@ Test-Run 'A repair' @{UILevel='3';Installed='1'} @()
 Test-Run 'An uninstall' @{UILevel='3';Installed='1';REMOVE='ALL'} 'RestoreSound'
 Test-Run 'A declined uninstall' @{UILevel='3';Installed='1';REMOVE='ALL';PHASEENGINE='C:\x'} 'RestoreSound','KeepApp'
 Test-Run 'The old version during an update' @{UILevel='2';Installed='1';REMOVE='ALL';UPGRADINGPRODUCTCODE='{x}';PHASEENGINE='C:\x'} @()
+# An installed Phase EQ must be found and replaced, not left beside the new one. Reads this PC for real.
+$old=@(Get-Msi $installer 'RelatedProducts' @($upgrade))
+if($old){
+    $had=Get-Msi $installer 'ProductInfo' @($old[0],'VersionString')
+    Set-Msi $session 'Property' 'Installed' ''
+    if([version]$had -le [version]$version){
+        if((Invoke-Msi $session 'DoAction' @('FindRelatedProducts')) -ne 1 -or (Get-Msi $session 'Property' @('PREVIOUSPHASE')) -ne $old[0]){throw "Installed $had would not be replaced"}
+        "PASS it replaces the installed $had"
+    }else{Write-Warning "Version $had is installed here, which is newer than this package."}
+}
 # The search for the engine reads this PC for real.
 Set-Msi $session 'Property' 'PHASEENGINE' ''
 if((Invoke-Msi $session 'DoAction' @('AppSearch')) -ne 1){throw 'The search for the engine failed'}

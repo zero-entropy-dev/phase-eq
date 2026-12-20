@@ -20,7 +20,7 @@ struct Setting {
     char magic[4]={'P','E','Q','1'};
     UINT32 count=0;
     double preamp=0;
-    Band bell{1000,0,4};
+    struct {double hz,db,q;} bell{1000,0,4};
     explicit Setting(int db){count=db?1:0;bell.db=db;}
     BYTE* bytes(){return reinterpret_cast<BYTE*>(this);}
     ULONG size()const{return count?40:16;}
@@ -278,7 +278,7 @@ static bool heldAfterExit(IMMDevice* device){
         char magic[4]={'P','E','Q','1'};
         UINT32 count=10;
         double trim=0;
-        Band bands[10]={{31.5,0,1},{63,0,1},{125,0,1},{250,0,1},{500,0,1},
+        struct {double hz,db,q;} bands[10]={{31.5,0,1},{63,0,1},{125,0,1},{250,0,1},{500,0,1},
                         {1000,-9,4},{2000,0,1},{4000,0,1},{8000,0,1},{16000,0,1}};
     } expected;
     static_assert(sizeof(expected)==256);

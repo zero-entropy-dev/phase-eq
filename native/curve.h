@@ -12,8 +12,11 @@ struct Box {
     bool has(Point p) const {return p.x>=x && p.x<=x+w && p.y>=y && p.y<=y+h;}
 };
 inline double clamp(double v,double low,double high){return v<low?low:v>high?high:v;}
-inline Band clamp(Band b){return {clamp(b.hz,20,20000),clamp(b.db,-12,12),clamp(b.q,.25,10)};}
-inline bool same(Band a,Band b){return a.hz==b.hz && a.db==b.db && a.q==b.q;}
+inline Band clamp(Band b){return {clamp(b.hz,20,20000),clamp(b.db,-12,12),clamp(b.q,.25,10),b.kind>High?unsigned(Bell):b.kind};}
+inline bool same(Band a,Band b){return a.hz==b.hz && a.db==b.db && a.q==b.q && a.kind==b.kind;}
+// The smoothest start for each kind. A sharper shelf bumps before it settles.
+inline double plainQ(unsigned kind){return kind==Bell?1:.7;}
+inline double plainHz(unsigned kind){return kind==Low?105:kind==High?8000:1000;}
 
 // What one prepared filter does to a steady tone.
 inline double decibels(const Section& f,double hz,double rate) {
@@ -22,7 +25,7 @@ inline double decibels(const Section& f,double hz,double rate) {
         const double dc=a+b+c;
         return dc*dc-p*(a*b+4*a*c+b*c)+p*p*a*c;
     };
-    return 10*log10(power(f.b0,f.b1,f.b2)/power(1,f.b1,f.a2));
+    return 10*log10(power(f.b0,f.b1,f.b2)/power(1,f.b1-f.d,f.a2));
 }
 
 // A whole sound: the dots and the overall volume, which is 0 until someone chooses one.
@@ -32,7 +35,7 @@ struct Settings {
     double preamp=0;
     Band bands[MaxBands]={};
     bool valid() const {
-        if(count>MaxBands || (manual && !(preamp>=-24 && preamp<=6)))return false;
+        if(count>MaxBands || (manual && !(preamp>=-24 && preamp<=MostVolume)))return false;
         for(unsigned i=0;i<count;++i)if(!same(bands[i],clamp(bands[i])))return false;
         return true;
     }
@@ -41,6 +44,13 @@ struct Settings {
         return true;
     }
     bool shaped() const {return (manual && preamp!=0) || !flat();}
+    bool shelves() const {
+        for(unsigned i=0;i<count;++i)if(bands[i].kind!=Bell)return true;
+        return false;
+    }
+    // The player and the C# editor know no shelves, and no volume above +6. One such sound in
+    // their file would make them refuse or spoil all of it.
+    bool onlyOurs() const {return shelves() || (manual && preamp>6);}
     bool sameBands(const Settings& s) const {
         if(count!=s.count)return false;
         for(unsigned i=0;i<count;++i)if(!same(bands[i],s.bands[i]))return false;
@@ -65,11 +75,19 @@ inline int peakTenths(const Settings& s) {
     for(unsigned i=0;i<s.count;++i)gain[i]=pow(10,s.bands[i].db/20);
     for(unsigned rate:rates) {
         double centre[MaxBands];
-        for(unsigned i=0;i<s.count;++i)centre[i]=tan(pi*s.bands[i].hz/rate);
+        Section shelf[MaxBands]={};
+        for(unsigned i=0;i<s.count;++i) {
+            centre[i]=tan(pi*s.bands[i].hz/rate);
+            if(s.bands[i].kind==Bell || !s.bands[i].db)continue;
+            const Profile alone={1,0,{s.bands[i]}};
+            Plan plan;
+            if(prepare(plan,alone,rate))shelf[i]=plan.filters[0];
+        }
         for(unsigned j=0;j<s.count+513;++j) {
             const double hz=j<s.count?s.bands[j].hz:20*pow(1000,(j-s.count)/512.),t=tan(pi*hz/rate);
             double db=0;
             for(unsigned i=0;i<s.count;++i) {
+                if(s.bands[i].kind!=Bell){if(shelf[i].b0)db+=decibels(shelf[i],hz,rate);continue;}
                 const double ratio=t/centre[i],x=s.bands[i].q*(ratio-1/ratio);
                 db+=10*log10((x*x+gain[i])/(x*x+1/gain[i]));
             }
@@ -82,6 +100,7 @@ inline int peakTenths(const Settings& s) {
 inline double room(const Settings& s){const int t=33-peakTenths(s);return t<0?t/10.:0;}
 // True for a volume an older version chose by itself. Until 0.1.0.15 it was the whole peak.
 inline bool oldAutomatic(const Settings& s) {
+    if(s.shelves())return false; // Those versions had none.
     const int t=peakTenths(s);
     return s.preamp==room(s) || s.preamp==(t?-t/10.:0);
 }
@@ -93,9 +112,12 @@ struct Curve {
     int selected=-1;
     bool manual=false;
     double preamp=0;
+    // The volume carries the whole graph up and down. While it is held this is where the
+    // pointer is, because the steps that get saved are big enough to see.
+    double lift=0;
     Box area={0,0,1,1};
-    double range=12, line[Steps+1]={};
-    bool dragging=false, sideways=false, pulling=false;
+    double range=12, line[Steps+1]={}; // The line without the volume.
+    bool dragging=false, sideways=false, pulling=false, sliding=false;
 
     Settings settings() const {
         Settings s;
@@ -113,7 +135,7 @@ struct Curve {
         count=s.count;manual=s.manual;preamp=s.manual?s.preamp:0;
         // The ten-band flat sound starts on the voices, not on the last treble dot.
         selected=count==10 && bands[5].hz==1000?5:int(count)-1;
-        dragging=pulling=false;
+        dragging=pulling=sliding=false;lift=preamp;
         changed();
         return true;
     }
@@ -128,6 +150,8 @@ struct Curve {
         for(unsigned i=0;i<plan.count;++i)db+=decibels(plan.filters[i],hz,GraphRate);
         return db;
     }
+    // What comes out at this pitch, with the volume. The graph shows this.
+    double total(double hz) const {return at(hz)+lift;}
     // One dot's own share of the curve.
     double alone(unsigned i,double hz) const {
         Profile p={1,0,{bands[i]}};
@@ -137,7 +161,22 @@ struct Curve {
     double x(double hz) const {return area.x+area.w*log10(hz/20)/3;}
     double hz(double px) const {return 20*pow(1000,clamp((px-area.x)/area.w,0,1));}
     double y(double db) const {return area.y+area.h*(1-db/range)/2;}
-    Point handle(unsigned i) const {return {x(bands[i].hz),y(at(bands[i].hz))};}
+    double db(double py) const {return range*(1-2*(py-area.y)/area.h);}
+    // A shelf moves a whole end of the line, so its dot sits at that end, not at its pitch.
+    double spot(unsigned i) const {
+        const unsigned kind=bands[i].kind;
+        if(kind==Bell)return x(bands[i].hz);
+        double inward=0;
+        for(unsigned k=0;k<i;++k)if(bands[k].kind==kind)inward+=28;
+        return kind==Low?area.x+inward:area.x+area.w-inward;
+    }
+    Point handle(unsigned i) const {const double px=spot(i);return {px,y(total(hz(px)))};}
+    // Which end of the line this is, while that end still has no dot of its own.
+    unsigned end(Point p) const {
+        const unsigned kind=p.x<area.x+14?Low:p.x>area.x+area.w-14?High:Bell;
+        for(unsigned i=0;i<count;++i)if(bands[i].kind==kind)return Bell;
+        return kind;
+    }
     int hit(Point p) const {
         int found=-1;
         double best=14*14;
@@ -150,7 +189,8 @@ struct Curve {
     }
     // The line itself, clear of any dot. Pulling it makes a new one.
     bool onLine(Point p) const {
-        return count<MaxBands && p.x>=area.x && p.x<=area.x+area.w && hit(p)<0 && fabs(y(at(hz(p.x)))-p.y)<=9;
+        const double past=end(p)==Bell?0:10;
+        return count<MaxBands && p.x>=area.x-past && p.x<=area.x+area.w+past && hit(p)<0 && fabs(y(total(hz(p.x)))-p.y)<=9;
     }
     // True when a drag or a pull may begin. A press elsewhere selects the nearest pitch.
     bool press(Point p,bool twice,bool precise,bool alongPitch) {
@@ -161,7 +201,7 @@ struct Curve {
             if(area.has(p) && count) {
                 selected=0;
                 for(unsigned i=1;i<count;++i)
-                    if(fabs(x(bands[i].hz)-p.x)<fabs(x(bands[selected].hz)-p.x))selected=int(i);
+                    if(fabs(spot(i)-p.x)<fabs(spot(unsigned(selected))-p.x))selected=int(i);
             }
             if(twice || !onLine(p))return false;
             // Nothing is added until the line has really been pulled.
@@ -170,7 +210,7 @@ struct Curve {
         }
         before=settings();chosen=selected;
         selected=h;start=bands[h];
-        if(twice){set({start.hz,0,start.q});return false;}
+        if(twice){set({start.hz,0,start.q,start.kind});return false;}
         // The direction is fixed on the press. Shift can still change mid-drag.
         sideways=alongPitch;fine=precise;anchor=last=p;moved=false;
         return dragging=true;
@@ -179,7 +219,8 @@ struct Curve {
         if(pulling) {
             if(fabs(anchor.y-p.y)<5)return false;
             pulling=false;
-            if(!add(hz(anchor.x)))return false;
+            const unsigned kind=end(anchor);
+            if(!add(kind==Bell?hz(anchor.x):plainHz(kind),kind))return false;
             start=bands[selected];sideways=false;fine=precise;moved=true;last=anchor;dragging=true;
         }
         if(!dragging)return false;
@@ -192,11 +233,12 @@ struct Curve {
         Band next=start;
         // Clamp before pow. A drag far outside the window must not overflow.
         if(sideways)next.hz*=pow(1000,clamp(distance/area.w,-2,2));
-        else next.db+=2*range*distance/area.h;
+        else next.db+=2*range*distance/area.h/reach();
         return set(next);
     }
-    // The scale holds still under a moving dot and settles afterwards.
+    // The scale holds still under a moving dot or graph and settles afterwards.
     void release() {
+        if(sliding){sliding=false;lift=preamp;settle();}
         pulling=false;
         if(!dragging)return;
         dragging=false;
@@ -204,6 +246,7 @@ struct Curve {
     }
     // Escape puts back the sound from before the press.
     void cancel() {
+        if(sliding){manual=before.manual;preamp=before.preamp;release();return;}
         if(dragging)load(Settings(before));
         if(dragging || pulling || chosen>=0)selected=chosen;
         dragging=pulling=false;
@@ -229,7 +272,7 @@ struct Curve {
     // The next dot along the graph, or the outermost one that way. -1 when there is none.
     // Dots can be dragged past each other, so their order in the list says nothing.
     int beside(int way,bool outermost=false) const {
-        const auto after=[&](int a,int b){return bands[a].hz!=bands[b].hz?bands[a].hz>bands[b].hz:a>b;};
+        const auto after=[&](int a,int b){const double p=spot(unsigned(a)),q=spot(unsigned(b));return p!=q?p>q:a>b;};
         int best=-1;
         for(int i=0;i<int(count);++i) {
             if(!outermost && selected>=0 && (i==selected || after(i,selected)!=(way>0)))continue;
@@ -239,8 +282,8 @@ struct Curve {
     }
     // A new dot is flat, so adding one never changes the sound by itself.
     // Without a pitch it goes in the widest gap.
-    bool add(double frequency=0) {
-        if(count>=MaxBands)return false;
+    bool add(double frequency=0,unsigned kind=Bell) {
+        if(count>=MaxBands || dragging || pulling)return false;
         double f=frequency?frequency:1000;
         if(!frequency && count) {
             double edges[MaxBands+2]={20};
@@ -255,7 +298,7 @@ struct Curve {
         unsigned i=0;
         while(i<count && bands[i].hz<=f)++i;
         memmove(bands+i+1,bands+i,sizeof(Band)*(count-i));
-        bands[i]={f,0,1};++count;selected=int(i);
+        bands[i]={f,0,plainQ(kind),kind};++count;selected=int(i);
         changed();
         return true;
     }
@@ -276,6 +319,13 @@ struct Curve {
         if(gone){count=kept;selected=int(kept)-1;changed();}
         return gone;
     }
+    // Bells and shelves mean different things by sharpness, so it starts afresh.
+    bool reshape(unsigned kind) {
+        if(dragging || pulling || selected<0 || kind>High || bands[selected].kind==kind)return false;
+        Band next=bands[selected];
+        next.kind=kind;next.q=plainQ(kind);
+        return set(next);
+    }
     // False when the value is out of range or nothing changed.
     bool replace(Band next) {
         if(dragging || pulling || selected<0 || !same(next,clamp(next)))return false;
@@ -283,9 +333,26 @@ struct Curve {
     }
     bool volume(double db) {
         db=round(db*10)/10+0.; // Never -0, which would be saved as a different sound.
-        if(!(db>=-24 && db<=6) || db==preamp)return false;
+        if(!(db>=-24 && db<=MostVolume) || db==preamp)return false;
         manual=db!=0;preamp=db;
+        if(!sliding){lift=preamp;settle();}
         return true;
+    }
+    // Hold the volume and the graph comes with it. Held anywhere but the knob, it comes to the pointer.
+    void hold(double py,bool precise) {
+        if(dragging || pulling || sliding)return;
+        before=settings();sliding=true;fine=precise;slideFrom=last.y=py;
+        slideDb=fabs(y(lift)-py)<=12?lift:clamp(db(py),-24,MostVolume);
+    }
+    // True when the volume itself changed. The graph may move without that.
+    bool slide(double py,bool precise) {
+        if(!sliding)return false;
+        if(precise!=fine){slideFrom=last.y;slideDb=lift;fine=precise;}
+        last.y=py;
+        const double each=2*range/area.h;
+        lift=clamp(slideDb+(slideFrom-py)*each*(precise?.15:1),-24,MostVolume);
+        if(!precise && fabs(lift)<3*each)lift=0; // It catches on 0 on the way past.
+        return volume(lift);
     }
 private:
     Plan plan={1,0,{}};
@@ -294,7 +361,23 @@ private:
     int chosen=-1;
     Point anchor={},last={};
     bool fine=false, moved=false;
+    double slideFrom=0, slideDb=0;
 
+    void settle() {
+        double peak=0;
+        for(double v:line)peak=fmax(peak,fabs(v+lift));
+        // Rounding must not push a full 12 dB boost onto a taller scale.
+        if(!dragging && !sliding)range=fmax(12,6*ceil((peak-1e-6)/6));
+    }
+    // How much of the dragged dot's change shows where the dot is. All of it, except at the end
+    // of a shelf that starts close by. Allowing for that keeps the dot under the pointer.
+    double reach() const {
+        if(start.kind==Bell)return 1;
+        Profile p={1,0,{start}};
+        Plan one;
+        p.bands[0].db=6;
+        return prepare(one,p,GraphRate) && one.count?clamp(decibels(one.filters[0],hz(spot(unsigned(selected))),GraphRate)/6,.25,2):1;
+    }
     bool set(Band next) {
         next=clamp(next);
         if(same(next,bands[selected]))return false;
@@ -306,13 +389,8 @@ private:
         Profile now={count,0,{}};
         for(unsigned i=0;i<count;++i)now.bands[i]=bands[i];
         prepare(plan,now,GraphRate);
-        double peak=0;
-        for(unsigned i=0;i<=Steps;++i) {
-            line[i]=at(20*pow(1000,double(i)/Steps));
-            peak=fmax(peak,fabs(line[i]));
-        }
-        // Rounding must not push a full 12 dB boost onto a taller scale.
-        if(!dragging)range=fmax(12,6*ceil((peak-1e-6)/6));
+        for(unsigned i=0;i<=Steps;++i)line[i]=at(20*pow(1000,double(i)/Steps));
+        settle();
     }
 };
 }

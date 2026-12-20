@@ -19,7 +19,11 @@ struct Node final: IRawElementProviderSimple, IRawElementProviderFragment, IRawE
     static void operator delete(void*) noexcept {}
     static void operator delete(void*,void*) noexcept {}
     bool field() const {return id>=PitchField && id<=VolumeField;}
-    bool dot() const {return id>=Dot;}
+    bool dot() const {return isDot(id);}
+    bool row() const {return isRow(id);}
+    bool reply() const {return id==AskNo || id==AskYes;}
+    bool range() const {return dot() || id==VolumeSlider;}
+    static int parent(int of){return isDot(of)?int(GraphItem):isRow(of)?int(MenuPanel):of>AskPanel && of<=AskYes?int(AskPanel):int(None);}
     Item* here() const {return IsWindow(app.window)?app.item(id):nullptr;}
     HRESULT alive() const {return id==None?(IsWindow(app.window)?S_OK:UIA_E_ELEMENTNOTAVAILABLE):here()?S_OK:UIA_E_ELEMENTNOTAVAILABLE;}
 
@@ -51,10 +55,10 @@ struct Node final: IRawElementProviderSimple, IRawElementProviderFragment, IRawE
     HRESULT STDMETHODCALLTYPE GetPatternProvider(PATTERNID pattern,IUnknown** out) override {
         *out=nullptr;
         const bool side=id==SideA || id==SideB,power=id==PowerItem && app.editor.linked && !app.editor.blocked();
-        const bool has=pattern==UIA_InvokePatternId?id==DeviceItem || id==SoundItem || id==UndoItem || (id==PowerItem && !power):
-            pattern==UIA_TogglePatternId?side || power:
+        const bool has=pattern==UIA_InvokePatternId?id==DeviceItem || id==SoundItem || id==UndoItem || id==HelpItem || row() || reply() || (id==PowerItem && !power):
+            pattern==UIA_TogglePatternId?side || power || ticked():
             pattern==UIA_ValuePatternId?field() || id==DeviceItem || id==SoundItem || id==GraphItem:
-            pattern==UIA_RangeValuePatternId?dot():false;
+            pattern==UIA_RangeValuePatternId?range():false;
         if(!has)return S_OK;
         *out=pattern==UIA_InvokePatternId?static_cast<IUnknown*>(static_cast<IInvokeProvider*>(this)):
             pattern==UIA_TogglePatternId?static_cast<IUnknown*>(static_cast<IToggleProvider*>(this)):
@@ -65,8 +69,11 @@ struct Node final: IRawElementProviderSimple, IRawElementProviderFragment, IRawE
     }
     static void text(VARIANT* out,const wchar_t* s){out->vt=VT_BSTR;out->bstrVal=SysAllocString(s);}
     static void truth(VARIANT* out,bool b){out->vt=VT_BOOL;out->boolVal=b?VARIANT_TRUE:VARIANT_FALSE;}
+    bool ticked() const {return row() && id-RowItem<int(app.menu.count) && app.menu.rows[id-RowItem].ticked;}
     bool focused() const {
         if(GetFocus()!=app.window)return false;
+        if(app.asking)return id==app.askOn;
+        if(app.menu.count && app.menu.current>=0)return id==RowItem+app.menu.current;
         return dot()?app.focus==GraphItem && app.curve.selected==id-Dot:id!=None && app.focus==id && !(id==GraphItem && app.curve.selected>=0);
     }
     HRESULT STDMETHODCALLTYPE GetPropertyValue(PROPERTYID property,VARIANT* out) override {
@@ -78,25 +85,36 @@ struct Node final: IRawElementProviderSimple, IRawElementProviderFragment, IRawE
         const Item* i=here();
         if(!i)return UIA_E_ELEMENTNOTAVAILABLE;
         switch(property) {
-            case UIA_NamePropertyId:text(out,i->name);break;
+            case UIA_NamePropertyId:text(out,id==AskText?app.askBody:i->name);break;
+            case UIA_IsDialogPropertyId:if(id==AskPanel)truth(out,true);break;
+            case UIA_AcceleratorKeyPropertyId:if(row() && !ticked() && i->value[0])text(out,i->value);break;
             case UIA_AutomationIdPropertyId: {
                 wchar_t s[16];
                 swprintf(s,16,L"item%d",id);
                 text(out,s);
                 break;
             }
-            case UIA_HelpTextPropertyId:if(i->tip[0] && id!=StatusItem)text(out,i->tip);break;
+            case UIA_OrientationPropertyId:if(id==VolumeSlider){out->vt=VT_I4;out->lVal=OrientationType_Vertical;}break;
+            case UIA_HelpTextPropertyId:
+                if(id==HelpItem) {
+                    wchar_t all[1200]=L"";
+                    for(const Shortcut& s:shortcuts) {
+                        const size_t n=wcslen(all);
+                        swprintf(all+n,1200-n,L"%ls: %ls. ",s.what,s.how);
+                    }
+                    text(out,all);
+                } else if(i->tip[0] && id!=StatusItem)text(out,i->tip);break;
             case UIA_ControlTypePropertyId:
                 out->vt=VT_I4;
-                out->lVal=dot()?UIA_SliderControlTypeId:field()?UIA_EditControlTypeId:id==GraphItem?UIA_GroupControlTypeId:
-                    id==StatusItem?UIA_TextControlTypeId:UIA_ButtonControlTypeId;
+                out->lVal=range()?UIA_SliderControlTypeId:field()?UIA_EditControlTypeId:row()?UIA_MenuItemControlTypeId:id==MenuPanel?UIA_MenuControlTypeId:
+                    id==GraphItem || id==AskPanel?UIA_GroupControlTypeId:id==StatusItem || id==AskText?UIA_TextControlTypeId:UIA_ButtonControlTypeId;
                 break;
             case UIA_IsEnabledPropertyId:truth(out,i->enabled);break;
-            case UIA_IsKeyboardFocusablePropertyId:truth(out,i->enabled && (i->focusable || dot()));break;
+            case UIA_IsKeyboardFocusablePropertyId:truth(out,i->enabled && (i->focusable || dot() || row() || reply()));break;
             case UIA_HasKeyboardFocusPropertyId:truth(out,focused());break;
             case UIA_IsControlElementPropertyId:case UIA_IsContentElementPropertyId:truth(out,true);break;
             case UIA_LiveSettingPropertyId:if(id==StatusItem){out->vt=VT_I4;out->lVal=1;}break; // Polite.
-            case UIA_ItemStatusPropertyId:if(id==SideA || id==SideB)text(out,i->value);break;
+            case UIA_ItemStatusPropertyId:if(id==SideA || id==SideB || ticked())text(out,i->value);break;
         }
         return S_OK;
     }
@@ -105,13 +123,18 @@ struct Node final: IRawElementProviderSimple, IRawElementProviderFragment, IRawE
         return id==None?UiaHostProviderFromHwnd(app.window,out):S_OK;
     }
 
-    // The dots sit inside the graph. Everything else sits in the window.
+    // Dots sit inside the graph, rows inside their menu, answers inside their question.
+    int child(bool first) const {
+        int found=-1;
+        for(unsigned k=0;k<app.count;++k)if(app.items[k].id!=id && parent(app.items[k].id)==id){found=app.items[k].id;if(first)break;}
+        return found;
+    }
     int neighbour(bool forward) const {
         int last=None;
         bool passed=false;
         for(unsigned k=0;k<app.count;++k) {
             const int other=app.items[k].id;
-            if((other>=Dot)!=dot())continue;
+            if(parent(other)!=parent(id))continue;
             if(passed && forward)return other;
             if(other==id){if(!forward)return last;passed=true;}
             last=other;
@@ -122,17 +145,13 @@ struct Node final: IRawElementProviderSimple, IRawElementProviderFragment, IRawE
         *out=nullptr;
         if(FAILED(alive()))return UIA_E_ELEMENTNOTAVAILABLE;
         int to=-1;
-        const int dots=int(app.curve.count);
+        const bool holds=id==None || id==GraphItem || id==MenuPanel || id==AskPanel;
         switch(way) {
-            case NavigateDirection_Parent:if(id!=None)to=dot()?int(GraphItem):int(None);break;
+            case NavigateDirection_Parent:if(id!=None)to=parent(id);break;
             case NavigateDirection_NextSibling:case NavigateDirection_PreviousSibling:
                 if(id!=None){to=neighbour(way==NavigateDirection_NextSibling);if(to==None)to=-1;}
                 break;
-            case NavigateDirection_FirstChild:if(id==None)to=app.count?app.items[0].id:-1;else if(id==GraphItem && dots)to=Dot;break;
-            case NavigateDirection_LastChild:
-                if(id==None){for(unsigned k=0;k<app.count;++k)if(app.items[k].id<Dot)to=app.items[k].id;}
-                else if(id==GraphItem && dots)to=Dot+dots-1;
-                break;
+            case NavigateDirection_FirstChild:case NavigateDirection_LastChild:if(holds)to=child(way==NavigateDirection_FirstChild);break;
         }
         if(to>=0)*out=make(app,to);
         return S_OK;
@@ -161,8 +180,10 @@ struct Node final: IRawElementProviderSimple, IRawElementProviderFragment, IRawE
         if(!i)return UIA_E_ELEMENTNOTAVAILABLE;
         if(!i->enabled)return UIA_E_ELEMENTNOTENABLED;
         ::SetFocus(app.window);
-        app.showFocus=true;
-        if(dot()){app.focus=GraphItem;app.pick(id-Dot);}
+        app.showFocus=app.keys=true;
+        if(row()){app.menu.current=id-RowItem;app.refresh();app.access(id,true);}
+        else if(reply()){app.askOn=id;app.refresh();app.access(id,true);}
+        else if(dot()){app.focus=GraphItem;app.pick(id-Dot);}
         else if(i->focusable)app.moveFocus(id);
         return S_OK;
     }
@@ -183,7 +204,8 @@ struct Node final: IRawElementProviderSimple, IRawElementProviderFragment, IRawE
     HRESULT STDMETHODCALLTYPE GetFocus_(IRawElementProviderFragment** out) {
         *out=nullptr;
         if(::GetFocus()!=app.window)return S_OK;
-        *out=make(app,app.focus==GraphItem && app.curve.selected>=0?Dot+app.curve.selected:app.focus);
+        *out=make(app,app.asking?app.askOn:app.menu.count && app.menu.current>=0?RowItem+app.menu.current:
+            app.focus==GraphItem && app.curve.selected>=0?Dot+app.curve.selected:app.focus);
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE GetFocus(IRawElementProviderFragment** out) override {return GetFocus_(out);}
@@ -200,7 +222,7 @@ struct Node final: IRawElementProviderSimple, IRawElementProviderFragment, IRawE
     HRESULT STDMETHODCALLTYPE Invoke() override {return act();}
     HRESULT STDMETHODCALLTYPE Toggle() override {return act();}
     HRESULT STDMETHODCALLTYPE get_ToggleState(ToggleState* out) override {
-        const bool on=id==PowerItem?app.editor.enabled:(id==SideB)==app.editor.isB;
+        const bool on=row()?ticked():id==PowerItem?app.editor.enabled:(id==SideB)==app.editor.isB;
         *out=on?ToggleState_On:ToggleState_Off;
         return S_OK;
     }
@@ -220,8 +242,14 @@ struct Node final: IRawElementProviderSimple, IRawElementProviderFragment, IRawE
     }
     HRESULT STDMETHODCALLTYPE SetValue(double value) override {
         const Item* i=here();
-        if(!i || !dot())return UIA_E_ELEMENTNOTAVAILABLE;
+        if(!i || !range())return UIA_E_ELEMENTNOTAVAILABLE;
         if(!i->enabled)return UIA_E_ELEMENTNOTENABLED;
+        if(!dot()) {
+            if(!(value>=-24 && value<=MostVolume))return E_INVALIDARG;
+            app.curve.volume(value);
+            app.touched(true);
+            return S_OK;
+        }
         if(!(value>=-12 && value<=12))return E_INVALIDARG;
         app.curve.selected=id-Dot;
         Band b=app.curve.bands[id-Dot];
@@ -231,13 +259,13 @@ struct Node final: IRawElementProviderSimple, IRawElementProviderFragment, IRawE
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE get_Value(double* out) override {
-        if(!here() || !dot())return UIA_E_ELEMENTNOTAVAILABLE;
-        *out=app.curve.bands[id-Dot].db;
+        if(!here() || !range())return UIA_E_ELEMENTNOTAVAILABLE;
+        *out=dot()?app.curve.bands[id-Dot].db:app.editor.volume();
         return S_OK;
     }
-    HRESULT STDMETHODCALLTYPE get_IsReadOnly(BOOL* out) override {*out=!field() && !dot();return S_OK;}
-    HRESULT STDMETHODCALLTYPE get_Maximum(double* out) override {*out=12;return S_OK;}
-    HRESULT STDMETHODCALLTYPE get_Minimum(double* out) override {*out=-12;return S_OK;}
+    HRESULT STDMETHODCALLTYPE get_IsReadOnly(BOOL* out) override {*out=!field() && !range();return S_OK;}
+    HRESULT STDMETHODCALLTYPE get_Maximum(double* out) override {*out=dot()?12:MostVolume;return S_OK;}
+    HRESULT STDMETHODCALLTYPE get_Minimum(double* out) override {*out=dot()?-12:-24;return S_OK;}
     HRESULT STDMETHODCALLTYPE get_LargeChange(double* out) override {*out=3;return S_OK;}
     HRESULT STDMETHODCALLTYPE get_SmallChange(double* out) override {*out=.5;return S_OK;}
 };
@@ -264,7 +292,7 @@ void App::access(int id,bool focusMoved) {
         VARIANT was,now;
         VariantInit(&was);VariantInit(&now);
         PROPERTYID property=UIA_ValueValuePropertyId;
-        if(id>=Dot){property=UIA_RangeValueValuePropertyId;now.vt=VT_R8;now.dblVal=curve.bands[id-Dot].db;}
+        if(isDot(id) || id==VolumeSlider){property=UIA_RangeValueValuePropertyId;now.vt=VT_R8;n->get_Value(&now.dblVal);}
         else if(id==SideA || id==SideB || (id==PowerItem && editor.linked && !editor.blocked())) {
             ToggleState s;
             n->get_ToggleState(&s);
@@ -273,6 +301,14 @@ void App::access(int id,bool focusMoved) {
         UiaRaiseAutomationPropertyChangedEvent(n,property,was,now);
         VariantClear(&now);
     }
+    n->Release();
+}
+void App::announce(int id,bool opened) {
+    if(!window || !UiaClientsAreListening())return;
+    arrange();
+    Node* n=item(id)?Node::make(*this,id):nullptr;
+    if(!n)return;
+    UiaRaiseAutomationEvent(n,id==MenuPanel?(opened?UIA_MenuOpenedEventId:UIA_MenuClosedEventId):UIA_LayoutInvalidatedEventId);
     n->Release();
 }
 }

@@ -221,6 +221,12 @@ static void probeEndpoint(IAudioProcessingObject* effect,IMMDevice* endpoint,boo
 }
 static double response(Band b,double hz,unsigned rate) {
     double r=tan(3.141592653589793*hz/rate)/tan(3.141592653589793*b.hz/rate);
+    if(b.kind!=Bell){
+        // The analogue shelf at the warped pitch. The high one is the low one mirrored.
+        if(b.kind==High)r=1/r;
+        double a=pow(10.,b.db/40.),s=sqrt(a)*r/b.q;
+        return 20*log10(a)+10*log10(((a-r*r)*(a-r*r)+s*s)/((1-a*r*r)*(1-a*r*r)+s*s));
+    }
     double x=b.q*(r-1/r),g=pow(10.,b.db/20.);
     return 10*log10((x*x+g)/(x*x+1/g));
 }
@@ -464,7 +470,7 @@ int main(int argc,char** argv){
     auto run=[&](){rt->APOProcess(1,&a,1,&b);};
     Profile flat{},bad{1,0,{{1000,NAN,1}}};
     CHECK(FAILED(control->SetCurve(&bad)));
-    Profile excessive{0,6.1,{}};
+    Profile excessive{0,MostVolume+.1,{}};
     CHECK(FAILED(control->SetCurve(&excessive)));
     IAudioSystemEffects2* fx=nullptr;
     CHECK(effect->QueryInterface(Effects2Id,(void**)&fx)==S_OK);
@@ -576,6 +582,47 @@ int main(int argc,char** argv){
     run();CHECK(!memcmp(input,output,960*sizeof(float)));
     CHECK(config->UnlockForProcess()==S_OK);
     puts("PASS limiter keeps boosts under full scale, holds a steady tone, recovers and leaves flat sound alone");
+    // The most anyone can ask for: full volume, then a full boost on top of it.
+    Profile most[]={{0,MostVolume,{}},{1,MostVolume,{{1000,12,1}}}};
+    for(const Profile& p:most){
+        CHECK(control->SetCurve(&p)==S_OK && lock()==S_OK);
+        for(int block=0;block<50;++block)tone(block,.9,.09);
+        for(int i=0;i<480;i++){
+            const double s=sin(6.283185307179586*i/48),top=output[24];
+            CHECK(top>.98 && fabs(output[2*i]-top*s)<1e-3 && fabs(output[2*i+1]-.1*top*s)<1e-4);
+        }
+        // Quiet sound still gets the whole boost.
+        const double boosted=p.count?24:12;
+        for(int block=0;block<250;++block)tone(block,.03,.03);
+        CHECK(fabs(output[24]-.03*pow(10.,boosted/20))<1e-4);
+        CHECK(config->UnlockForProcess()==S_OK);
+    }
+    // A made-up loud mix with a drum, at each volume. What is left after the best match to the
+    // boosted music is the damage, beside the damage from simply cutting off the tops.
+    const double volumes[]={3,6,9,12};
+    for(double db:volumes){
+        Engine loud{};
+        Profile p{0,db,{}};
+        CHECK(loud.init(48000,1,p));
+        double in2=0,limited=0,limited2=0,cut_=0,cut2=0;
+        for(int n=0;n<48000*6;++n){
+            const double t=n/48000.,beat=fmod(t,.5),w=6.283185307179586;
+            const double x=.33*sin(w*55*t)+.16*sin(w*220*t)+.12*sin(w*660*t+1)+.08*sin(w*1500*t+2)+.06*sin(w*4100*t)+
+                .25*exp(-beat*18)*sin(w*80*beat);
+            const float from=float(x);
+            float to;
+            loud.process(&from,&to,1);
+            CHECK(fabs(to)<=1);
+            if(n<48000)continue;
+            const double clipped=fmax(-1,fmin(1,x*pow(10.,db/20)));
+            in2+=x*x;limited+=x*to;limited2+=double(to)*to;cut_+=x*clipped;cut2+=clipped*clipped;
+        }
+        const auto damage=[&](double with,double own){const double like=with*with/in2;return 10*log10((own-like)/like);};
+        const double after=damage(limited,limited2),without=damage(cut_,cut2);
+        printf("a loud mix at %+.0f dB: limiter %.1f dB, plain clipping %.1f dB, heard %.1f dB louder\n",db,after,without,10*log10(limited2/in2));
+        CHECK(db<9 || after<without-6);
+    }
+    puts("PASS full volume and a full boost together stay clean and under full scale");
     // A control burst A -> B -> A before the next render must sound identical
     // to uninterrupted A. A narrow bass filter exposes a cold restart.
     Profile bass{1,0,{{40,-9,6}}};
@@ -681,6 +728,53 @@ int main(int argc,char** argv){
         }
     }
     printf("PASS 44 stereo tests, 44.1-192 kHz, no channel bleed, max error %.7f dB\n",error);
+    // The same for shelves, loaded from bytes as Windows delivers them.
+    error=0;
+    Profile shelves{3,0,{{105,6,.7,Low},{1000,-3,1,Bell},{8000,-9,.5,High}}};
+    BYTE packed[MaxProfileBytes];
+    const unsigned packedSize=pack(shelves,packed);
+    CHECK(packedSize==16+25*3 && !memcmp(packed,"PEQ2",4));
+    Profile back;
+    CHECK(unpack(back,packed,packedSize) && back.count==3 && back.bands[0].kind==Low && back.bands[1].kind==Bell && back.bands[2].kind==High);
+    CHECK(!unpack(back,packed,packedSize-1) && !unpack(back,packed,16+24*3));
+    packed[packedSize-1]=3;Plan refused;
+    CHECK(unpack(back,packed,packedSize) && !prepare(refused,back,48000)); // A kind from a newer version.
+    packed[packedSize-1]=packed[packedSize-3]=0;CHECK(!unpack(back,packed,packedSize)); // Bells belong in version 1.
+    Profile plainBells=shelves;for(auto& b:plainBells.bands)b.kind=Bell;
+    CHECK(pack(plainBells,packed)==16+24*3 && !memcmp(packed,"PEQ1",4));
+    // Only the kind changes here. The engine once took that for no change and kept the old sound.
+    format.f.fFramesPerSecond=48000;
+    CHECK(control->SetCurve(&plainBells)==S_OK && lock()==S_OK && control->SetCurve(&shelves)==S_OK);
+    src.u32ValidFrameCount=480;
+    for(int block=0;block<100;++block){
+        for(int i=0;i<480;i++)input[2*i]=input[2*i+1]=float(.1*sin(6.283185307179586*(480*block+i)/2400.));
+        run();
+    }
+    double strongest=0;
+    for(int i=0;i<480;i++)strongest=fmax(strongest,fabs(output[2*i]));
+    CHECK(strongest>.17 && config->UnlockForProcess()==S_OK); // 20 Hz. The bell leaves it near .1.
+    CHECK(control->SetCurve(&shelves)==S_OK);
+    for(auto rate:rates){
+        format.f.fFramesPerSecond=float(rate);
+        for(auto hz:frequencies){
+            CHECK(lock()==S_OK);
+            double sum=0;
+            for(unsigned n=0;n<rate;){
+                const unsigned count=rate-n<137?rate-n:137;
+                src.u32ValidFrameCount=count;
+                for(unsigned i=0;i<count;i++)input[2*i]=input[2*i+1]=float(.25*sin(6.283185307179586*hz*(n+i)/rate));
+                run();
+                for(unsigned i=0;i<count;i++)if(n+i>=rate/2)sum+=double(output[2*i])*output[2*i];
+                n+=count;
+            }
+            double want=0;
+            for(unsigned i=0;i<shelves.count;i++)want+=response(shelves.bands[i],hz,rate);
+            const double diff=fabs(10*log10(sum*64/rate)-want);
+            CHECK(diff<.01);error=fmax(error,diff);
+            CHECK(config->UnlockForProcess()==S_OK);
+        }
+    }
+    printf("PASS bass and treble shelves at the same rates, max error %.7f dB\n",error);
     Profile ten{10,-12,{}};
     for(int i=0;i<10;i++)ten.bands[i]={30.*(1<<i),i%2?2.:-2.,.75};
     CHECK(control->SetCurve(&ten)==S_OK);

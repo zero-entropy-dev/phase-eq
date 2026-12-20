@@ -26,6 +26,12 @@ It only works after a curve. Flat sound passes through bit for bit, even if an a
 
 On a made-up loud mix with +6 dB of bass, the limiter's distortion was 35 dB below the music. Plain clipping was 17 dB below. **It can't make loud music louder.** That mix came out about 4 dB quieter on average than the full boost would be. With 6 dB of space left in the music, almost the whole boost came through.
 
+The volume goes up to +12 dB from 0.7.2. Another made-up loud mix, with a drum, came out 3.4 dB louder at +6 and only 3.5 dB louder at +12. The change to its sound stayed 25 dB below the music, against 10 dB for plain clipping at +12. Quiet sound gets the whole boost. [check.cpp](check.cpp) prints these figures. Nobody has judged +12 by ear yet.
+
+## The sound it reads
+
+Phase stores a sound as bytes on the output: `PEQ1`, the number of dots, the volume, then pitch, loudness and sharpness for each dot. If any dot is a shelf, the bytes start with `PEQ2` and end with one more byte per dot for its kind. **An engine from before 0.7 ignores `PEQ2` and keeps its last sound**, so the app has to update the engine first. An engine from before 0.7.2 does the same with a volume above +6 dB. Shelves use the standard cookbook formulas and are half-way up at their own pitch, which Equalizer APO's text format calls `LSC` and `HSC`.
+
 ## System integration is experimental
 
 The Windows Driver Kit is optional for the offline engine tests. Packaging uses [PackageLab.ps1](PackageLab.ps1) and a WDK tree under `obj/wdk/c`. See the [isolated virtual speaker trial](Guest.md) for the unsigned test packages.

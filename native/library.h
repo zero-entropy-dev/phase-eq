@@ -8,7 +8,7 @@
 // Saved sounds and the last session of each device. The files are the ones the C#
 // editor uses: JSON, encrypted for this Windows account. Either app can open them.
 namespace phase {
-constexpr unsigned NameMax=128, SavedMax=256;
+constexpr unsigned NameMax=128, SavedMax=256, TextMax=256;
 template<size_t N> void copy(wchar_t (&to)[N],const wchar_t* from){wcsncpy(to,from?from:L"",N-1);to[N-1]=0;}
 
 struct Entry { wchar_t name[NameMax]; Settings sound; };
@@ -69,7 +69,9 @@ public:
         for(unsigned i=0;i<s.count;++i) {
             put(i?",{\"Hz\":":"{\"Hz\":");number(s.bands[i].hz);
             put(",\"Db\":");number(s.bands[i].db);
-            put(",\"Q\":");number(s.bands[i].q);put("}");
+            put(",\"Q\":");number(s.bands[i].q);
+            if(s.bands[i].kind!=Bell){put(",\"Kind\":");number(s.bands[i].kind);}
+            put("}");
         }
         put("]");
         if(s.manual){put(",\"Preamp\":");number(s.preamp);put("}");}
@@ -170,6 +172,11 @@ public:
             Band b={};
             if(!object([&](const wchar_t* k){
                 double v;
+                if(!wcscmp(k,L"Kind")) {
+                    if(!number(v) || (v!=Bell && v!=Low && v!=High))return false;
+                    b.kind=unsigned(v);
+                    return true;
+                }
                 double* to=!wcscmp(k,L"Hz")?&b.hz:!wcscmp(k,L"Db")?&b.db:!wcscmp(k,L"Q")?&b.q:nullptr;
                 if(!to)return skip();
                 if(!number(v))return false;
@@ -275,18 +282,61 @@ public:
         Lock lock(*this);
         return lock.held && store(path,t);
     }
+    // Sounds that only this app can read live in a file of their own. The player and the C#
+    // editor share the first file. They would flatten a shelf into a bell the next time they
+    // saved, and refuse the whole file over a volume above +6. See Settings::onlyOurs.
     Kept read(Shelf& shelf) const {
-        wchar_t path[MAX_PATH];
-        swprintf(path,MAX_PATH,L"%ls\\eq-curves",root);
         shelf.count=0;
-        const Kept kept=load(path,[&](Reader& r){return r.object([&](const wchar_t* k){
-            if(!k[wcsspn(k,L" \t")] || shelf.find(k) || !shelf.room())return false;
-            Entry& e=shelf.list[shelf.count];
-            copy(e.name,k);
-            if(!r.sound(e.sound))return false;
-            ++shelf.count;
-            return true;
-        });});
+        const Kept bells=readBells(shelf);
+        if(bells==Kept::Bad)return bells;
+        const unsigned first=shelf.count;
+        const Kept more=each(L"eq-curves-shelves",[&](const wchar_t* k,Reader& r){
+            Entry* old=shelf.find(k);
+            if(old && old>=shelf.list+first)return false;
+            // The other editor can't see this name, so it may have used it as well. Keep both.
+            if(old && !spare(shelf,old))return false;
+            return entry(shelf,k,r);
+        });
+        return more==Kept::Bad?more:Kept::Ok;
+    }
+    enum class Saved { Ok, Changed, Failed, Taken };
+    Saved rename(const wchar_t* name,const wchar_t* as) const {
+        if(!as[wcsspn(as,L" \t")])return Saved::Failed;
+        Lock lock(*this);
+        Shelf shelf;
+        if(!lock.held || read(shelf)!=Kept::Ok)return Saved::Failed;
+        Entry *e=shelf.find(name),*there=shelf.find(as);
+        if(!e)return Saved::Changed;
+        if(there && there!=e)return Saved::Taken; // The same name in other capitals is fine.
+        copy(e->name,as);
+        return write(shelf,e->sound.onlyOurs());
+    }
+private:
+    static bool entry(Shelf& shelf,const wchar_t* k,Reader& r) {
+        if(!k[wcsspn(k,L" \t")] || shelf.find(k) || !shelf.room())return false;
+        Entry& e=shelf.list[shelf.count];
+        copy(e.name,k);
+        if(!r.sound(e.sound))return false;
+        ++shelf.count;
+        return true;
+    }
+    static bool spare(Shelf& shelf,Entry* e) {
+        wchar_t name[NameMax],base[NameMax-8];
+        copy(base,e->name);
+        for(int n=2;n<100;++n) {
+            swprintf(name,NameMax,L"%ls (%d)",base,n);
+            if(!shelf.find(name)){copy(e->name,name);return true;}
+        }
+        return false;
+    }
+    template<class F> Kept each(const wchar_t* file,F&& use) const {
+        wchar_t path[MAX_PATH];
+        swprintf(path,MAX_PATH,L"%ls\\%ls",root,file);
+        return load(path,[&](Reader& r){return r.object([&](const wchar_t* k){return use(k,r);});});
+    }
+    Kept readBells(Shelf& shelf) const {
+        wchar_t path[MAX_PATH];
+        const Kept kept=each(L"eq-curves",[&](const wchar_t* k,Reader& r){return entry(shelf,k,r);});
         if(kept!=Kept::Missing)return kept;
         // The player's single favourite, from before sounds had names.
         swprintf(path,MAX_PATH,L"%ls\\eq-favorite",root);
@@ -295,7 +345,7 @@ public:
         if(old==Kept::Ok){copy(shelf.list[0].name,L"My curve");shelf.count=1;}
         return old==Kept::Missing?Kept::Ok:old;
     }
-    enum class Saved { Ok, Changed, Failed };
+public:
     // Read again under the lock, so one window cannot discard another's newer save.
     Saved save(const wchar_t* name,const Settings& sound,const Settings* expected) const {
         if(!name[wcsspn(name,L" \t")] || !sound.valid())return Saved::Failed;
@@ -310,7 +360,7 @@ public:
             copy(old->name,name);
         } else if(old->sound.is(sound))return Saved::Ok;
         old->sound=sound;
-        return write(shelf);
+        return write(shelf,sound.onlyOurs());
     }
     Saved forget(const wchar_t* name) const {
         Lock lock(*this);
@@ -336,17 +386,24 @@ private:
         Lock& operator=(const Lock&)=delete;
     };
     static bool folderExists(const wchar_t* path){return CreateDirectoryW(path,nullptr) || GetLastError()==ERROR_ALREADY_EXISTS;}
-    Saved write(const Shelf& shelf) const {
+    // A sound that gains or loses a shelf moves between the files. It is written to the new
+    // one first, so a crash in between leaves two copies and never none.
+    Saved write(const Shelf& shelf,bool oursFirst=false) const {
+        return half(shelf,oursFirst) && half(shelf,!oursFirst)?Saved::Ok:Saved::Failed;
+    }
+    bool half(const Shelf& shelf,bool ours) const {
         Text t;
+        wchar_t path[MAX_PATH];
+        unsigned n=0;
         t.put("{");
-        for(unsigned i=0;i<shelf.count;++i) {
-            if(i)t.put(",");
+        for(unsigned i=0;i<shelf.count;++i)if(shelf.list[i].sound.onlyOurs()==ours) {
+            if(n++)t.put(",");
             t.text(shelf.list[i].name);t.put(":");t.sound(shelf.list[i].sound);
         }
         t.put("}");
-        wchar_t path[MAX_PATH];
-        swprintf(path,MAX_PATH,L"%ls\\eq-curves",root);
-        return store(path,t)?Saved::Ok:Saved::Failed;
+        swprintf(path,MAX_PATH,ours?L"%ls\\eq-curves-shelves":L"%ls\\eq-curves",root);
+        if(ours && !n && GetFileAttributesW(path)==INVALID_FILE_ATTRIBUTES)return true;
+        return store(path,t);
     }
     template<class F> static Kept load(const wchar_t* path,F&& parse) {
         HANDLE file=CreateFileW(path,GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,0,nullptr);

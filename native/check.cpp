@@ -166,14 +166,116 @@ static void volumes() {
     }
     data[0]='X';check(!decode(data,40,back),"unknown data is refused");
     Curve c;
-    check(c.volume(-3) && c.manual && !c.volume(-3) && !c.volume(7) && c.volume(-.04) && !c.manual && !signbit(c.preamp),"0 means no volume was chosen");
+    check(c.volume(-3) && c.manual && !c.volume(-3) && !c.volume(13) && c.volume(-.04) && !c.manual && !signbit(c.preamp),"0 means no volume was chosen");
+    // The volume carries every dot and the line with it.
+    const Band three[]={{100,6,1},{1000,-3,1},{8000,4,1}};
+    check(c.load(three,3),"three dots");
+    c.area={50,20,600,240};
+    double was[3];
+    for(unsigned i=0;i<3;++i)was[i]=c.handle(i).y;
+    const double zero=c.y(0);
+    c.hold(zero+3,false);
+    check(c.slide(zero+63,false) && near(c.lift,-6,1e-9) && c.preamp==-6,"the volume follows the pointer, on the graph's own scale");
+    for(unsigned i=0;i<3;++i)check(near(c.handle(i).y,was[i]+60,1e-9) && same(c.bands[i],three[i]),"every dot moves as far, and keeps its own setting");
+    check(near(c.total(1000)-c.at(1000),-6,1e-9) && c.onLine({c.x(300),c.y(c.total(300))}),"so does the line");
+    // A tenth of a dB is a pixel or more. The graph must not move in steps.
+    for(int i=1;i<=8;++i){c.slide(zero+63+i/8.,false);check(near(c.handle(0).y,was[0]+60+i/8.,1e-9),"it moves smoothly, between the steps that are saved");}
+    c.slide(zero+63,true);c.slide(zero+83,true);check(near(c.lift,-6.4,.11),"Shift moves at 15% speed");
+    c.slide(zero+5,false);c.release();
+    c.hold(c.y(c.lift),false);c.slide(zero+2,false);check(c.lift==0 && !c.manual,"it catches on 0");
+    c.slide(-9000,false);check(c.lift==12 && c.preamp==12 && near(c.y(c.lift),c.area.y,1e-9),"it reaches the top of the graph and stops");
+    c.slide(9000,false);check(c.lift==-24 && c.range==12,"and at the bottom, with the scale held still");
+    c.cancel();check(!c.sliding && c.lift==c.preamp && c.lift!=-24,"Escape puts the graph back");
+    c.volume(-24);check(c.lift==-24 && c.range>=24 && c.handle(1).y<=c.area.y+c.area.h,"at rest the scale makes room for it");
+    c.volume(0);check(c.lift==0 && c.range==12 && near(c.handle(0).y,was[0],1e-9),"and 0 puts everything back");
+    const Settings quiet=[&]{c.volume(-5);const Settings s_=c.settings();c.volume(0);return s_;}();
+    check(c.load(quiet) && c.lift==-5,"a saved sound opens where its volume puts it");
     puts("PASS overall volume and the engine's format");
+}
+
+static void shelving() {
+    const Band mix[]={{105,6,.7,Low},{1000,-3,1,Bell},{8000,-9,.5,High}};
+    const double tones[]={20,40,105,320,1000,3200,8000,12000};
+    Curve c;
+    check(c.load(mix,3),"valid shelves");
+    for(double hz:tones)check(near(c.at(hz),heard(mix,3,hz),.001),"the graph shows what a shelf sounds like");
+    check(near(c.alone(0,20),6,.15) && near(c.alone(0,105),3,1e-6) && near(c.alone(0,5000),0,.01),"a bass shelf lifts everything below");
+    check(near(c.alone(2,20000),-9,.35) && near(c.alone(2,8000),-4.5,1e-6) && near(c.alone(2,100),0,.01),"a treble shelf lowers everything above");
+
+    c=one(6);
+    check(!c.reshape(Bell) && c.reshape(Low) && c.bands[0].kind==Low && c.bands[0].q==.7 && c.bands[0].db==6 && !c.reshape(3),"a dot can become a shelf");
+    const Point h=c.handle(0);
+    check(h.x==c.area.x && near(h.y,c.y(c.at(20)),1e-6),"its dot sits at the bass end of the line");
+    c.press(h,false,false,false);c.drag({h.x,h.y+30},false);
+    check(near(c.handle(0).y,h.y+30,1.5),"and follows the pointer");
+    c.release();
+    // One that starts at the very edge is only half-way up there, and still keeps up.
+    Curve edge=one(2);
+    edge.reshape(Low);edge.replace({20,2,.7,Low});
+    const Point e=edge.handle(0);
+    edge.press(e,false,false,false);edge.drag({e.x,e.y-20},false);
+    check(near(edge.handle(0).y,e.y-20,1.5),"even one that starts at the edge");
+    check(!c.press(c.handle(0),true,false,false) && c.bands[0].kind==Low && c.bands[0].db==0,"a double-click keeps the shelf and flattens it");
+    check(c.add(8000,High) && c.selected==1 && c.bands[1].kind==High && c.bands[1].db==0 && c.bands[1].q==.7,"add a treble shelf, flat");
+
+    // The ends of the line are the bass and treble, until they have a dot.
+    Curve line=one();
+    const Point left={line.area.x+3,line.y(0)},last={line.area.x+line.area.w-2,line.y(0)};
+    check(line.end(left)==Low && line.end(last)==High && line.end({line.area.x+40,left.y})==Bell && line.onLine(left) && line.onLine({line.area.x-6,left.y}),"both ends can be pulled");
+    check(line.press(left,false,false,false) && line.drag({left.x,left.y-40},false) && line.count==2 && line.bands[line.selected].kind==Low &&
+        line.bands[line.selected].hz==105 && near(line.handle(unsigned(line.selected)).y,left.y-40,1.5),"pulling the left end lifts all the bass");
+    line.release();
+    check(line.end(left)==Bell && line.beside(1)>=0 && line.bands[line.beside(1)].kind==Bell && line.beside(-1)<0,"its dot is the first one");
+    check(line.press(last,false,false,false) && line.drag({last.x,last.y+40},false) && line.bands[line.selected].kind==High && line.beside(1)<0,"and the right end is the treble");
+    line.release();
+    line.add(60,Low);
+    check(line.handle(0).x!=line.handle(1).x,"two on one end sit side by side");
+
+    Settings s,back;
+    s.count=3;memcpy(s.bands,mix,sizeof mix);
+    BYTE data[BytesMax];
+    const unsigned n=encode(s,data);
+    check(n==91 && !memcmp(data,"PEQ2",4) && decode(data,n,back) && back.is(s) && !back.manual,"shelves survive Windows");
+    data[3]='1';check(!decode(data,n,back),"the older format never carries one");
+    s.bands[0].kind=s.bands[2].kind=Bell;
+    check(encode(s,data)==88 && !memcmp(data,"PEQ1",4),"a sound without shelves looks the same as ever");
+    puts("PASS bass and treble shelves: graph, sound, dragging and format");
+}
+
+static void pasting() {
+    // As AutoEq publishes them.
+    const Pasted p=readText(L"Preamp: -6.4 dB\nFilter 1: ON LSC Fc 105 Hz Gain 6.2 dB Q 0.70\nFilter 2: ON PK Fc 2,500 Hz Gain -2.7 dB Q 1.41\r\n"
+        L"Filter 3: ON HSC Fc 10000 Hz Gain -1.5 dB Q 0.70\nFilter 4: OFF PK Fc 50 Hz Gain 9 dB Q 1\n\n# a note: nothing\n");
+    check(p.ok && p.sound.count==3 && p.sound.bands[0].kind==Low && p.sound.bands[0].hz==105 && p.sound.bands[0].db==6.2 && p.sound.bands[0].q==.7 &&
+        p.sound.bands[1].hz==2500 && p.sound.bands[1].kind==Bell && p.sound.bands[2].kind==High,"read a headphone correction");
+    check(!p.sound.manual && wcsstr(p.why,L"3 dots"),"a volume that only made room is left out, because the limiter does that");
+    check(readText(L"Preamp: -15 dB\nFilter: ON PK Fc 100 Hz Gain 3 dB Q 1").sound.preamp==-15,"a volume someone chose is kept");
+    check(readText(L"preamp: 2 dB\nfilter: on pk fc 100 hz gain \u22123,5 db q 1").sound.bands[0].db==-3.5,"any capitals, minus sign or comma");
+    static const wchar_t* const no[]={L"",L"hello",L"https://example.com/a: b",L"GraphicEQ: 20 0; 100 3",L"Filter 1: ON LP Fc 100 Hz",L"Filter 1: ON PK Fc 100 Hz Gain 3 dB",
+        L"Filter 1: ON PK Fc 100 Hz Gain 3 dB BW Oct 1",L"Filter 1: ON LS Fc 100 Hz Gain 3 dB",L"Channel: L\nFilter 1: ON PK Fc 100 Hz Gain 3 dB Q 1",
+        L"Filter 1: ON PK Fc abc Hz Gain 3 dB Q 1",L"Filter 1: ON PK",L"Preamp:"};
+    for(const wchar_t* t:no){const Pasted q=readText(t);check(!q.ok && q.why[0],"text Phase can't follow exactly is refused, and says so");}
+    const Pasted far_=readText(L"Filter 1: ON PK Fc 5 Hz Gain 20 dB Q 1\nFilter 2: ON PK Fc 100 Hz Gain 2 dB Q 1");
+    check(far_.ok && far_.sound.bands[0].hz==20 && far_.sound.bands[0].db==12 && wcsstr(far_.why,L"1 dot was out of range"),"a value out of range is moved, and says so");
+    wchar_t many[2048]=L"";
+    for(int i=0;i<17;++i)wcscat(many,L"Filter: ON PK Fc 100 Hz Gain 1 dB Q 1\n");
+    check(!readText(many).ok,"too many dots are refused, not dropped");
+
+    // What Phase copies, Phase reads back.
+    Settings s;
+    wchar_t text[2048];
+    s.count=MaxBands;
+    for(unsigned i=0;i<s.count;++i)s.bands[i]={100.+i,i%2?11.25:-12.,1.5,i%3};
+    check(writeText(s,text)<2047 && readText(text).ok && readText(text).sound.is(s),"copy and paste gives the same sound");
+    s.count=2;s.manual=true;s.preamp=-20;
+    writeText(s,text);check(readText(text).sound.is(s),"with its volume");
+    puts("PASS pasting headphone corrections, and copying back out");
 }
 
 static wchar_t folder[MAX_PATH];
 static void clear() {
     wchar_t path[MAX_PATH];
-    static const wchar_t* const names[]={L"eq-curves",L"eq-favorite",L"Outputs\\Preview\\eq-session",
+    static const wchar_t* const names[]={L"eq-curves",L"eq-curves-shelves",L"eq-favorite",L"Outputs\\Preview\\eq-session",
         L"Outputs\\0000000A-0000-0000-0000-000000000000\\eq-session",L"Outputs\\0000000B-0000-0000-0000-000000000000\\eq-session",
         L"Outputs\\0000000C-0000-0000-0000-000000000000\\eq-session"};
     for(const wchar_t* n:names){swprintf(path,MAX_PATH,L"%ls\\%ls",folder,n);DeleteFileW(path);}
@@ -224,7 +326,44 @@ static void saving() {
         "{\"Bands\":[]}","{\"Preamp\":1}","{\"Bands\":[],\"Preamp\":99}","[[[[","{\"a\\ud8\":[]}"};
     for(const char* b:bad){Reader r(b,strlen(b));check(!r.sound(t),"malformed text is refused");}
     clear();
-    puts("PASS saved sounds, names, sessions and damaged files");
+
+    // A shelf never reaches the file that the other editor reads and rewrites.
+    const auto sees=[&](const wchar_t* file,const wchar_t* name){
+        wchar_t from[MAX_PATH],other[MAX_PATH];
+        Library alone;
+        swprintf(other,MAX_PATH,L"%ls\\alone",folder);check(alone.open(other),"a second folder");
+        swprintf(from,MAX_PATH,L"%ls\\%ls",folder,file);swprintf(path,MAX_PATH,L"%ls\\eq-curves",other);
+        Shelf one_;
+        const bool there=CopyFileW(from,path,FALSE) && alone.read(one_)==Kept::Ok && one_.find(name);
+        DeleteFileW(path);
+        return there;
+    };
+    Settings bell=s,shelf_=s;
+    shelf_.bands[0].kind=Low;
+    check(l.save(L"Plain",bell,nullptr)==Library::Saved::Ok && l.save(L"Deep",shelf_,nullptr)==Library::Saved::Ok && l.read(shelf)==Kept::Ok &&
+        shelf.count==2 && shelf.find(L"deep")->sound.is(shelf_) && shelf.find(L"Plain")->sound.is(bell),"both kinds come back together");
+    check(sees(L"eq-curves",L"Plain") && !sees(L"eq-curves",L"Deep") && sees(L"eq-curves-shelves",L"Deep") && !sees(L"eq-curves-shelves",L"Plain"),"from separate files");
+    check(l.save(L"Plain",shelf_,&bell)==Library::Saved::Ok && l.save(L"Deep",bell,&shelf_)==Library::Saved::Ok && l.read(shelf)==Kept::Ok && shelf.count==2 &&
+        sees(L"eq-curves",L"Deep") && !sees(L"eq-curves",L"Plain"),"a sound moves when it gains or loses a shelf");
+    Settings loud=bell;loud.manual=true;loud.preamp=6;
+    check(l.save(L"Loud",loud,nullptr)==Library::Saved::Ok && sees(L"eq-curves",L"Loud"),"+6 dB is still shared");
+    Settings louder=loud;louder.preamp=12;
+    check(l.save(L"Loud",louder,&loud)==Library::Saved::Ok && !sees(L"eq-curves",L"Loud") && sees(L"eq-curves-shelves",L"Loud") && l.read(shelf)==Kept::Ok &&
+        shelf.find(L"Loud")->sound.is(louder) && l.forget(L"Loud")==Library::Saved::Ok,"a volume the other editor would refuse is kept from it");
+    check(l.rename(L"plain",L"Deep")==Library::Saved::Taken && l.rename(L"Plain",L" ")==Library::Saved::Failed && l.rename(L"Gone",L"New")==Library::Saved::Changed,"a rename can't lose another sound");
+    check(l.rename(L"plain",L"PLAIN")==Library::Saved::Ok && l.rename(L"Deep",odd)==Library::Saved::Ok && l.read(shelf)==Kept::Ok && shelf.count==2 &&
+        !wcscmp(shelf.find(L"plain")->name,L"PLAIN") && shelf.find(odd)->sound.is(bell),"rename");
+    // The player can't see "PLAIN", so it may save one of its own.
+    swprintf(path,MAX_PATH,L"%ls\\alone",folder);
+    wchar_t theirs[MAX_PATH],ours[MAX_PATH];
+    Library player;
+    check(player.open(path) && player.save(L"Plain",bell,nullptr)==Library::Saved::Ok,"the player's own file");
+    swprintf(theirs,MAX_PATH,L"%ls\\eq-curves",path);swprintf(ours,MAX_PATH,L"%ls\\eq-curves",folder);
+    check(CopyFileW(theirs,ours,FALSE) && l.read(shelf)==Kept::Ok && shelf.count==2 && shelf.find(L"PLAIN")->sound.is(shelf_) && shelf.find(L"Plain (2)")->sound.is(bell),"both are kept");
+    check(l.forget(L"PLAIN")==Library::Saved::Ok && l.read(shelf)==Kept::Ok && shelf.count==1 && shelf.find(L"Plain (2)"),"and deleting one leaves the other");
+    DeleteFileW(theirs);swprintf(theirs,MAX_PATH,L"%ls\\eq-curves.lock",path);DeleteFileW(theirs);RemoveDirectoryW(path);
+    clear();
+    puts("PASS saved sounds, names, renaming, shelves apart, sessions and damaged files");
 }
 
 static void editing() {
@@ -302,7 +441,26 @@ static void comparing() {
     check(again.enabled && again.curve.preamp==-5,"load a saved sound");
     again.forget(L"NIGHT");
     check(!again.kept && again.library.read(shelf)==Kept::Ok && !shelf.count,"delete a saved sound");
-    puts("PASS presets, saving, A and B, and reopening");
+    // A slide of the volume is one undo. A rename reaches both sides. A paste has no name.
+    e.curve.volume(0);e.edited();e.apply();
+    e.curve.hold(e.curve.y(0),false);
+    for(int i=1;i<=5;++i){pc.clock+=2000;e.curve.slide(e.curve.y(-i),true);e.curve.slide(e.curve.y(-i),false);e.curve.volume(-i);e.edited();}
+    e.curve.release();e.dragEnded();e.apply();
+    check(e.volume()==-5 && e.undo(false) && e.volume()==0,"one slide is one undo");
+    const Settings steady=e.curve.settings();
+    const int dotBefore=e.curve.selected;
+    e.curve.hold(e.curve.y(0),false);e.curve.volume(-9);e.edited();e.curve.cancel();e.dragCancelled();
+    check(!e.curve.sliding && e.curve.settings().is(steady) && e.curve.lift==0 && e.curve.selected==dotBefore,"Escape cancels a slide");
+    e.saveAs(L"Before",false);
+    check(e.rename(L"before",L"After") && e.kept && !wcscmp(e.name,L"After") && e.clean(),"rename the sound that is open");
+    e.saveAs(L"Second",false);
+    check(!e.rename(L"Second",L"after") && !wcscmp(e.name,L"Second"),"not over another one");
+    const Settings was=e.curve.settings();
+    e.paste(readText(L"GraphicEQ: 1 2"));check(e.curve.settings().is(was) && e.kept && e.notice[0],"a paste that fails changes nothing");
+    e.paste(readText(L"Filter 1: ON LSC Fc 105 Hz Gain 4 dB Q 0.7"));
+    check(!e.kept && e.curve.count==1 && holds(pc,0,e.curve.settings()) && e.undo(false) && e.curve.settings().is(was),"a paste plays at once and undoes");
+    e.apply();
+    puts("PASS presets, saving, renaming, pasting, A and B, and reopening");
 }
 
 static void devices() {
@@ -451,7 +609,7 @@ int main(int count,char** words) {
     MultiByteToWideChar(CP_ACP,0,words[1],-1,folder,MAX_PATH);
     CreateDirectoryW(folder,nullptr);
     if(count>2){if(!strcmp(words[2],"give"))give();else receive();return 0;}
-    maths();gestures();adding();volumes();saving();editing();comparing();devices();
+    maths();gestures();adding();volumes();shelving();pasting();saving();editing();comparing();devices();
     clear();
     return 0;
 }

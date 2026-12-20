@@ -87,19 +87,12 @@ static HRESULT match(IAudioMediaType* other,IAudioMediaType* input,IAudioMediaTy
     return mismatch?S_FALSE:S_OK;
 }
 
-// PEQ1 is the editor's little-endian profile. Never retain the property store,
-// its buffers, or an endpoint reference on the audio thread.
+// The editor's bytes, as unpack() in engine.h describes them. Never retain the property
+// store, its buffers, or an endpoint reference on the audio thread.
 static bool decode(const BLOB& blob,Profile& output){
-    static_assert(sizeof(Band)==24 && sizeof(double)==8);
-    auto bytes=blob.pBlobData;
-    if(!bytes || blob.cbSize<16 || memcmp(bytes,"PEQ1",4))return false;
-    Profile p{};
-    memcpy(&p.count,bytes+4,4);
-    if(p.count>MaxBands || blob.cbSize!=16+sizeof(Band)*p.count)return false;
-    memcpy(&p.trim,bytes+8,8);
-    memcpy(p.bands,bytes+16,sizeof(Band)*p.count);
+    Profile p;
     Plan plan;
-    if(!prepare(plan,p,48000))return false;
+    if(!unpack(p,blob.pBlobData,blob.cbSize) || !prepare(plan,p,48000))return false;
     output=p;
     return true;
 }
@@ -120,7 +113,7 @@ struct Guard {
 struct Running {
     DWORD state;      // 0 free, 1 processing, 2 off in Windows, 3 raw stream
     DWORD blocks;     // Processed by the last control call. Not live.
-    ULONGLONG curve;  // FNV-1a of the PEQ1 bytes
+    ULONGLONG curve;  // FNV-1a of the packed bytes
     ULONGLONG output; // FNV-1a of the endpoint ID in UTF-16
 };
 static struct {char magic[4];DWORD pid,changes,count;Running streams[32];} now={{'P','N','O','W'},0,0,32,{}};
@@ -131,7 +124,9 @@ static void add(ULONGLONG& hash,const void* data,size_t size){
 }
 static ULONGLONG fingerprint(const Profile& p){
     ULONGLONG hash=0xcbf29ce484222325;
-    add(hash,"PEQ1",4);add(hash,&p.count,4);add(hash,&p.trim,8);add(hash,p.bands,sizeof(Band)*p.count);
+    BYTE bytes[MaxProfileBytes];
+    const unsigned size=pack(p,bytes);
+    add(hash,bytes,size);
     return hash;
 }
 static ULONGLONG fingerprint(IMMDevice* device){
@@ -428,7 +423,7 @@ struct Effect final:IAudioProcessingObject,IAudioProcessingObjectConfiguration,I
         bool same=profile.count==p->count && profile.trim==p->trim;
         for(unsigned i=0;same && i<p->count;++i){
             const auto& a=profile.bands[i];const auto& b=p->bands[i];
-            same=a.hz==b.hz && a.db==b.db && a.q==b.q;
+            same=a.hz==b.hz && a.db==b.db && a.q==b.q && a.kind==b.kind;
         }
         if(same)return S_OK;
         if(locked){

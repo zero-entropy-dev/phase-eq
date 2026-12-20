@@ -3,33 +3,76 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <float.h>
+#include <string.h>
 
 // One instance per stream. The control thread prepares coefficients. The audio
 // thread owns the delay lines and swaps banks only at a block boundary.
 namespace phase {
-constexpr unsigned MaxChannels=8, MaxBands=16, MaxProfileBytes=16+24*MaxBands;
-struct Band { double hz, db, q; };
+constexpr unsigned MaxChannels=8, MaxBands=16, MaxProfileBytes=16+25*MaxBands;
+constexpr double MostVolume=12; // As far as one dot goes. The limiter catches the peaks.
+// A bell changes the sound around its pitch. A shelf changes everything below or above it.
+enum Kind : unsigned { Bell, Low, High };
+struct Band { double hz, db, q; unsigned kind; };
 struct Profile {
     unsigned count;
     double trim;
     Band bands[MaxBands];
 };
-struct Section { double b0,b1,b2,a2; }; // normalized a1 equals b1
+// The bytes Windows keeps for one output, the same on every PC. "PEQ1", the number of dots,
+// the volume, then pitch, loudness and sharpness for each. With a shelf it starts "PEQ2" and
+// ends with one byte of Kind per dot. Version 1 knows no shelves and must not see one.
+constexpr unsigned DotBytes=24;
+inline unsigned pack(const Profile& p,unsigned char (&out)[MaxProfileBytes]) {
+    bool shelf=false;
+    for(unsigned i=0;i<p.count;++i)shelf|=p.bands[i].kind!=Bell;
+    memcpy(out,shelf?"PEQ2":"PEQ1",4);memcpy(out+4,&p.count,4);memcpy(out+8,&p.trim,8);
+    unsigned char* at=out+16;
+    for(unsigned i=0;i<p.count;++i,at+=DotBytes)memcpy(at,&p.bands[i],DotBytes);
+    if(shelf)for(unsigned i=0;i<p.count;++i)*at++=static_cast<unsigned char>(p.bands[i].kind);
+    return unsigned(at-out);
+}
+// Checks the shape only. prepare() checks the numbers.
+inline bool unpack(Profile& p,const unsigned char* in,size_t size) {
+    p=Profile{};
+    if(!in || size<16 || memcmp(in,"PEQ",3) || (in[3]!='1' && in[3]!='2'))return false;
+    const bool shelves=in[3]=='2';
+    memcpy(&p.count,in+4,4);
+    if(p.count>MaxBands || size!=16+(DotBytes+(shelves?1u:0u))*p.count){p.count=0;return false;}
+    memcpy(&p.trim,in+8,8);
+    bool any=false;
+    for(unsigned i=0;i<p.count;++i) {
+        memcpy(&p.bands[i],in+16+DotBytes*i,DotBytes);
+        if(shelves)p.bands[i].kind=in[16+DotBytes*p.count+i];
+        any|=p.bands[i].kind!=Bell;
+    }
+    // One sound has one spelling, so its fingerprint can be compared.
+    return any==shelves;
+}
+struct Section { double b0,b1,b2,a2,d; }; // a1 is b1-d, and d is 0 for a bell
 struct Plan {
     double gain;
     unsigned count;
     Section filters[MaxBands];
 };
 inline bool prepare(Plan& out, const Profile& p, unsigned rate) {
-    if(rate<44100 || rate>192000 || p.count>MaxBands || !(p.trim>=-(12.*MaxBands+2) && p.trim<=6)) return false;
+    if(rate<44100 || rate>192000 || p.count>MaxBands || !(p.trim>=-(12.*MaxBands+2) && p.trim<=MostVolume)) return false;
     Plan plan={pow(10.,p.trim/20.),0,{}};
     for(unsigned i=0;i<p.count;++i) {
         const Band b=p.bands[i];
-        if(!(b.hz>=20 && b.hz<=20000 && b.db>=-12 && b.db<=12 && b.q>=.25 && b.q<=10))return false;
+        if(!(b.hz>=20 && b.hz<=20000 && b.db>=-12 && b.db<=12 && b.q>=.25 && b.q<=10 && b.kind<=High))return false;
         if(!b.db)continue;
-        const double w=6.283185307179586*b.hz/rate, a=pow(10.,b.db/40.);
-        const double alpha=sin(w)/(2*b.q), inv=1/(1+alpha/a);
-        plan.filters[plan.count++]={(1+alpha*a)*inv,-2*cos(w)*inv,(1-alpha*a)*inv,(1-alpha/a)*inv};
+        const double w=6.283185307179586*b.hz/rate, a=pow(10.,b.db/40.), c=cos(w);
+        const double alpha=sin(w)/(2*b.q);
+        if(b.kind==Bell) {
+            const double inv=1/(1+alpha/a);
+            plan.filters[plan.count++]={(1+alpha*a)*inv,-2*c*inv,(1-alpha*a)*inv,(1-alpha/a)*inv,0};
+            continue;
+        }
+        // The usual shelves. The high one is the low one with the spectrum turned around.
+        const double side=b.kind==Low?1:-1, k=side*c, up=a+1, down=a-1, bend=2*sqrt(a)*alpha;
+        const double inv=1/(up+down*k+bend);
+        const double b1=side*2*a*(down-up*k)*inv, a1=-side*2*(down+up*k)*inv;
+        plan.filters[plan.count++]={a*(up-down*k+bend)*inv,b1,a*(up-down*k-bend)*inv,(up+down*k-bend)*inv,b1-a1};
     }
     out=plan;
     return true;
@@ -44,7 +87,7 @@ struct Bank {
             auto& d=z[ch][i];
             const auto& f=plan.filters[i];
             const double y=f.b0*x+d.u;
-            d.u=f.b1*(x-y)+d.v;
+            d.u=f.b1*(x-y)+f.d*y+d.v;
             d.v=f.b2*x-f.a2*y;
             x=y;
         }
@@ -105,7 +148,7 @@ struct Engine {
         while(shared<current.count && shared<next.count){
             const auto& a=current.filters[shared];
             const auto& b=next.filters[shared];
-            if(a.b0!=b.b0 || a.b1!=b.b1 || a.b2!=b.b2 || a.a2!=b.a2)break;
+            if(a.b0!=b.b0 || a.b1!=b.b1 || a.b2!=b.b2 || a.a2!=b.a2 || a.d!=b.d)break;
             ++shared;
         }
         return shared;

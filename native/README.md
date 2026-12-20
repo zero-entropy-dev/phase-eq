@@ -14,10 +14,18 @@ Use [Zig 0.15.2](https://ziglang.org/download/) and the [Windows headers](../aud
 - **Add a dot:** pull the line up or down. Right-click or Insert also works.
 - **Remove a dot:** right-click it, or press Delete. Ctrl+Z brings it back.
 - **Change a dot:** drag for loudness, Alt-drag for pitch, scroll for sharpness. Shift is finer. Double-click resets loudness. Click a number below the graph to type it.
-- **Boost freely:** the overall volume stays where you put it. [A limiter](../audio/README.md#the-limiter) softens peaks that would distort. **Copy as text** still lowers the volume to make room, because other programs may have no limiter.
+- **All the bass or treble (shelves):** pull the left or right end of the line. Its dot stays at that end. Hold Alt and drag sideways to change where it starts. Right-clicking a dot can also turn it into one.
+- **Volume:** drag the upright slider beside the graph. The whole graph moves with it, dots and all, and each dot keeps its own setting. It goes from −24 dB up to the top of the graph, +12 dB. It catches on 0, and a right-click returns there. Click its number to type. It is the EQ's own volume, not the Windows one.
+- **Cancel:** right-click during a drag puts it back. Right-click also closes a menu, a question or a number box without changing anything.
+- **See the most useful shortcuts:** point at the **?** in the bottom left corner, or press F1.
+- **Boost freely:** the overall volume stays where you put it. [A limiter](../audio/README.md#the-limiter) softens peaks that would distort. **Copy sound as text** still lowers the volume to make room, because other programs may have no limiter.
+- **Paste a sound:** copy the text of a headphone correction, such as one from [AutoEq](https://github.com/jaakkopasanen/AutoEq), then press Ctrl+V. Phase reads Equalizer APO's `Preamp` and `Filter` lines for bells and shelves. It refuses text it can't follow exactly and changes nothing. A volume that only made room for the boosts is left out, because the limiter does that here.
+- **Rename or delete a saved sound:** right-click it in the list, or press Right on it.
 - **Keyboard:** Tab moves between controls. Left and Right pick a dot, Up and Down change its loudness. With Alt held they change pitch and sharpness. Shift is finer. B switches EQ on or off. Ctrl+1 and Ctrl+2 choose A or B.
 
-It shares saved sounds with the C# editor. Use one of them at a time: each refuses to overwrite a change made by the other. It does not control Equalizer APO.
+Phase draws its own menus, questions and tooltips inside the window. Only the title bar, Windows' permission prompt and the installer look like Windows.
+
+It shares saved sounds with the C# editor. Use one of them at a time: each refuses to overwrite a change made by the other. The C# editor has no shelves and no volume above +6 dB, so sounds with either are kept in a second file it never opens. **Don't open a device that uses such a sound there:** the last session of each device is still shared. It does not control Equalizer APO.
 
 ## The installer
 
@@ -40,12 +48,26 @@ The engine and [its setup script](../audio/Attach.ps1) travel inside the program
 | File | Holds |
 | --- | --- |
 | [curve.h](curve.h) | The graph, its gestures and the overall volume. Its line comes from the filters in the [audio engine](../audio/engine.h). |
-| [library.h](library.h) | Saved sounds and the last session, in the C# editor's encrypted files. |
+| [library.h](library.h) | Saved sounds and the last session, in the C# editor's encrypted files. Sounds that editor can't read get a file of their own. |
+| [text.h](text.h) | Sounds as text, to copy and paste. |
+| [menu.h](menu.h) | What is on a menu, where it goes and what the keys do. |
 | [editor.h](editor.h) | Undo, A and B, switching devices and what the status line may claim. |
 | [pc.h](pc.h), [pretend.h](pretend.h) | The real PC, and a pretend one that can fail on demand. |
 | [setup.h](setup.h) | The engine carried inside, and the step that runs as administrator. |
 | [app.cpp](app.cpp), [access.h](access.h) | The window, and what screen readers see. |
+| [version.h](version.h) | The version, in one place. Raise it for every package that gets installed. |
 
-The window draws in software. The graphics card took up to 30 ms a frame, because each frame waited for the display, and used about 90 MB more memory.
+## Smoothness
+
+**On one ARM64 laptop, everything but resizing draws faster than 144 times a second, worst frame included.** That covers drags, the volume, menus, tips and the glow on a picked dot. A normal window takes about 1.5 ms a frame and a full screen of 1920 by 1200 about 2.2 ms. At 4K it averages about 200 a second, with a few frames in every hundred too slow for 144. No x64 PC has been timed, and other busy programs can still hold up a frame.
+
+- The processor draws the window. The graphics card was no faster below 4K and used about 90 MB more memory.
+- Don't clip text. It took 15 times as long as the words. Only the status line and a question's details need it.
+- The glow waits for the display, because a timer stops near 64 a second. It reached every picture of a 60 Hz screen. No faster screen has been tried.
+- Windows can take 100 ms to say what is playing, so the window doesn't ask while something moves.
+- Timers wait while the mouse is busy. The sound is sent from the mouse's own messages too, or it would fall behind a fast drag.
+- Resizing can drop below 60 on a large window. An empty window does the same here.
+
+`-Measure` times all of this. It puts its window behind the others, where Windows saves power, so it asks for full speed first. Without that, every figure is several times worse. Run nothing else meanwhile.
 
 Still to check on real hardware: an Intel or AMD PC, setup and removal from this window, switching between real devices, a full screen reader, and moving between monitors at different scales.

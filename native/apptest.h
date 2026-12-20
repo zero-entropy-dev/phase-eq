@@ -23,15 +23,17 @@ static void picture(App& app,const wchar_t* folder,const wchar_t* name,double wi
     Brushes brushes;
     need(SUCCEEDED(brushes.open(on.p)),"picture set-up");
     app.width=width;app.height=height;app.arrange();
-    if(app.ghost)app.mouse={app.curve.x(700),app.curve.y(app.curve.at(700))};
+    if(app.ghost)app.mouse=app.inside?Point{app.curve.area.x+2,0}:Point{app.curve.x(700),app.curve.y(app.curve.at(700))};
     // Nothing may overlap or leave the window, at any size.
     for(unsigned i=0;i<app.count;++i) {
         const Item& a=app.items[i];
-        if(a.id>=Dot)continue;
+        if(isDot(a.id))continue;
         need(a.at.x>=0 && a.at.y>=0 && a.at.x+a.at.w<=width+.01 && a.at.y+a.at.h<=height+.01 && a.at.w>=10,"a control leaves the window");
+        if(a.id==MenuPanel || a.id==AskPanel)continue;
         for(unsigned j=i+1;j<app.count;++j) {
             const Item& b=app.items[j];
-            if(b.id<Dot)need(a.at.x+a.at.w<=b.at.x+.01 || b.at.x+b.at.w<=a.at.x+.01 || a.at.y+a.at.h<=b.at.y+.01 || b.at.y+b.at.h<=a.at.y+.01,"two controls overlap");
+            // Menus and questions cover what is behind them. Their own parts still may not collide.
+            if(!isDot(b.id) && b.id!=MenuPanel && b.id!=AskPanel && onTop(a.id)==onTop(b.id))need(a.at.x+a.at.w<=b.at.x+.01 || b.at.x+b.at.w<=a.at.x+.01 || a.at.y+a.at.h<=b.at.y+.01 || b.at.y+b.at.h<=a.at.y+.01,"two controls overlap");
         }
     }
     on->BeginDraw();
@@ -47,30 +49,28 @@ static void picture(App& app,const wchar_t* folder,const wchar_t* name,double wi
     brushes.close();
 }
 
-static wchar_t wanted[TextMax],asked[1200],pressed[64],menuText[4096];
+static wchar_t asked[1200],pressed[64],menuText[4096];
 static bool answer=true;
 static int questions=0;
-static int chooseByName(App&,HMENU m) {
-    int found=0;
-    menuText[0]=0;
-    for(int i=0;i<GetMenuItemCount(m);++i) {
-        wchar_t s[TextMax]=L"";
-        GetMenuStringW(m,UINT(i),s,TextMax,MF_BYPOSITION);
-        const UINT state=GetMenuState(m,UINT(i),MF_BYPOSITION);
-        wcsncat(menuText,state&MF_CHECKED?L"[x]":state&MF_GRAYED?L"[-]":L"",4095-wcslen(menuText));
-        wcsncat(menuText,s,4095-wcslen(menuText));wcsncat(menuText,L"|",4095-wcslen(menuText));
-        if(wanted[0] && !wcsncmp(s,wanted,wcslen(wanted)) && !(state&MF_GRAYED))found=int(GetMenuItemID(m,i));
-    }
-    return found;
-}
 static bool reply(App&,const wchar_t* text,const wchar_t* yes){++questions;copy(asked,text);copy(pressed,yes);return answer;}
 
+// Someone may be using this PC during the test. Their clicks, keys and switching between
+// windows are not part of it, and once closed a menu that a check was about to look at.
+static WNDPROC real_;
+static LRESULT CALLBACK alone_(HWND h,UINT m,WPARAM w,LPARAM l) {
+    return m==WM_ACTIVATE?0:CallWindowProcW(real_,h,m,w,l);
+}
+static bool theirs(UINT m) {
+    return (m>=WM_MOUSEFIRST && m<=WM_MOUSELAST) || (m>=WM_KEYFIRST && m<=WM_KEYLAST) || (m>=WM_NCMOUSEMOVE && m<=WM_NCXBUTTONDBLCLK) || m==WM_MOUSELEAVE;
+}
 static void pump(App& app) {
     MSG m;
+    real_=(WNDPROC)SetWindowLongPtrW(app.window,GWLP_WNDPROC,LONG_PTR(alone_));
     for(const double end=now()+8000;app.job && now()<end;) {
         MsgWaitForMultipleObjects(0,nullptr,FALSE,50,QS_ALLINPUT);
-        while(PeekMessageW(&m,nullptr,0,0,PM_REMOVE)){TranslateMessage(&m);DispatchMessageW(&m);}
+        while(PeekMessageW(&m,nullptr,0,0,PM_REMOVE))if(!theirs(m.message)){TranslateMessage(&m);DispatchMessageW(&m);}
     }
+    SetWindowLongPtrW(app.window,GWLP_WNDPROC,LONG_PTR(real_));
     need(!app.job,"background work finishes");
 }
 
@@ -82,8 +82,32 @@ static void drive(App& app,Pretend& pc) {
         send(WM_LBUTTONDOWN,MK_LBUTTON,where(p));send(WM_LBUTTONUP,0,where(p));};
     const auto apply=[&]{send(WM_TIMER,ApplyTimer);};
     const auto status=[&]{static wchar_t s[TextMax];app.editor.status(s);return s;};
-    const auto menu=[&](Point p,const wchar_t* pick){copy(wanted,pick);POINT s={LONG(p.x*app.scale+.5),LONG(p.y*app.scale+.5)};ClientToScreen(app.window,&s);
+    const auto right=[&](Point p){POINT s={LONG(p.x*app.scale+.5),LONG(p.y*app.scale+.5)};ClientToScreen(app.window,&s);
         send(WM_CONTEXTMENU,WPARAM(app.window),MAKELPARAM(s.x,s.y));};
+    // The whole click, which first backs out of anything going on.
+    const auto back=[&](Point p){send(WM_RBUTTONDOWN,MK_RBUTTON,where(p));right(p);};
+    // Read the menu on screen, then click a row of it. False when there is no such row to click.
+    const auto row=[&](const wchar_t* pick){
+        int found=-1;
+        menuText[0]=0;
+        for(unsigned i=0;i<app.menu.count;++i) {
+            const Row& r=app.menu.rows[i];
+            wcsncat(menuText,r.ticked?L"[x]":r.enabled?L"":L"[-]",4095-wcslen(menuText));
+            wcsncat(menuText,r.text,4095-wcslen(menuText));wcsncat(menuText,L"|",4095-wcslen(menuText));
+            if(found<0 && r.enabled && pick[0] && !wcsncmp(r.text,pick,wcslen(pick)))found=int(i);
+        }
+        if(found>=0){app.menu.reveal(found);app.arrange();}
+        return found;
+    };
+    const auto take=[&](const wchar_t* pick){
+        need(app.menu.count>0,"a menu is open");
+        const int i=row(pick);
+        if(i<0){while(app.menu.count)send(WM_KEYDOWN,VK_ESCAPE);return false;}
+        click(RowItem+i);
+        return true;
+    };
+    const auto menu=[&](Point p,const wchar_t* pick){right(p);need(take(pick),"the row is there");};
+    const auto device=[&](const wchar_t* pick){click(DeviceItem);pump(app);need(take(pick),"the device is listed");pump(app);};
     const auto type=[&](int id,const wchar_t* text,WPARAM end){app.openBox(id);need(app.box && app.editing==id,"the box opens");
         SetWindowTextW(app.box,text);SendMessageW(app.box,EM_SETMODIFY,TRUE,0);SendMessageW(app.box,WM_KEYDOWN,end,0);};
     Curve& c=app.curve;
@@ -125,7 +149,7 @@ static void drive(App& app,Pretend& pc) {
     need(c.count==10 && wcsstr(menuText,L"Remove dot") && wcsstr(menuText,L"Reset loudness") && !wcsstr(menuText,L"Add dot"),"right-click a dot to remove it");
     need(app.item(UndoItem) && wcsstr(status(),L"Removed the"),"Undo is offered");
     click(UndoItem);need(c.count==11 && !app.item(UndoItem),"and works");
-    menu({line.x,c.area.y+20},L"Add dot at");need(c.count==12 && wcsstr(menuText,L"Remove flat dots") && !wcsstr(menuText,L"Remove dot\t"),"right-click empty space to add one there");
+    menu({line.x,c.area.y+20},L"Add dot at");need(c.count==12 && wcsstr(menuText,L"Remove flat dots") && !wcsstr(menuText,L"Remove dot|"),"right-click empty space to add one there");
     menu({line.x,c.area.y+20},L"Remove flat dots");need(c.count==1,"clear the flat ones");
     send(WM_KEYDOWN,VK_INSERT);need(c.count==2,"Insert adds");send(WM_KEYDOWN,VK_DELETE);need(c.count==1,"Delete removes");
     send(WM_KEYDOWN,VK_UP);need(fabs(c.bands[0].db-6.5)<.1,"arrow keys work");
@@ -148,7 +172,9 @@ static void drive(App& app,Pretend& pc) {
     send(WM_KEYDOWN,VK_RIGHT);need(c.selected==2 && !app.editor.isB && app.focus==GraphItem,"after a click the arrows still edit");
     app.focus=LoudField;app.showFocus=true;send(WM_KEYDOWN,VK_LEFT);need(c.selected==0 && app.focus==LoudField,"a number field can change dot too");
     app.focus=GraphItem;app.editor.choosePreset(3);app.refresh();
-    send(WM_MOUSEMOVE,0,where(c.handle(0)));need(app.tipFor==Dot && wcsstr(app.item(Dot)->tip,L"60 Hz   +4.0 dB"),"a dot explains itself");
+    send(WM_MOUSEMOVE,0,where(c.handle(0)));need(app.tipFor==Dot && !app.tipShown && wcsstr(app.item(Dot)->tip,L"60 Hz   +4.0 dB"),"a dot explains itself");
+    send(WM_TIMER,TipTimer);need(app.tipShown,"after a moment");
+    send(WM_KEYDOWN,VK_HOME);need(!app.tipShown,"and gets out of the way");app.showFocus=false;app.pick(3);
     puts("PASS pull to add, right-click, Undo, Insert, Delete and the keyboard");
 
     type(LoudField,L"-3 dB",VK_RETURN);need(c.bands[3].db==-3 && !app.editing,"type loudness");
@@ -162,9 +188,120 @@ static void drive(App& app,Pretend& pc) {
     need(!app.editing,"clicking away finishes typing");
     type(VolumeField,L"-5",VK_RETURN);need(c.manual && c.preamp==-5,"type the volume");
     app.adjust(VolumeField,1,false);need(c.preamp==-4.5,"step the volume");
-    copy(wanted,L"Set back to 0");app.menuFor(VolumeField);need(!c.manual && app.editor.volume()==0,"volume back to 0");
-    app.menuFor(VolumeField);need(wcsstr(menuText,L"[-]Set back to 0"),"nothing left to set back");
+    const auto middle_=[&](int id){app.arrange();const Box b=app.item(id)->at;return Point{b.x+b.w/2,b.y+b.h/2};};
+    back(middle_(VolumeField));need(!app.menu.count && !c.manual && app.editor.volume()==0,"right-click puts the volume back to 0");
+    need(app.editor.undo(false) && app.editor.volume()==-4.5 && app.editor.undo(true) && app.editor.volume()==0,"which can be undone");
+    app.focus=VolumeField;send(WM_CONTEXTMENU,WPARAM(app.window),-1);need(!take(L"Set back") && wcsstr(menuText,L"[-]Set back to 0"),"the menu key has a menu for it");
     puts("PASS typing values");
+
+    // Right-click backs out. It never opens a menu as well.
+    app.pick(3);c.replace({1000,-3,2});app.touched();
+    app.openBox(LoudField);SetWindowTextW(app.box,L"7");SendMessageW(app.box,EM_SETMODIFY,TRUE,0);
+    SendMessageW(app.box,WM_RBUTTONDOWN,MK_RBUTTON,0);SendMessageW(app.box,WM_RBUTTONUP,0,0);need(!app.editing && !app.menu.count && c.bands[3].db==-3,"right-click leaves a number as it was");
+    app.openBox(LoudField);SetWindowTextW(app.box,L"7");SendMessageW(app.box,EM_SETMODIFY,TRUE,0);
+    back({c.area.x+200,c.area.y+20});need(!app.editing && !app.menu.count && c.bands[3].db==-3,"anywhere");
+    p=c.handle(3);send(WM_LBUTTONDOWN,MK_LBUTTON,where(p));send(WM_MOUSEMOVE,MK_LBUTTON,where({p.x,p.y-30}));need(c.bands[3].db>-3,"a drag under way");
+    back({p.x,p.y-30});need(c.bands[3].db==-3 && !c.dragging && !app.menu.count && GetCapture()!=app.window,"right-click puts the dot back");
+    send(WM_MOUSEMOVE,MK_LBUTTON,where({p.x,p.y-60}));send(WM_LBUTTONUP,0,where({p.x,p.y-60}));need(c.bands[3].db==-3,"and it stays there");
+    click(SoundItem);back(middle_(RowItem+2));need(!app.menu.count && c.bands[3].db==-3,"right-click closes a menu and chooses nothing");
+    click(SoundItem);back({c.area.x+200,c.area.y+c.area.h-5});need(!app.menu.count,"outside it too");
+    back(c.handle(3));need(app.menu.count,"with nothing going on, a dot still has its menu");send(WM_KEYDOWN,VK_ESCAPE);
+    puts("PASS right-click to cancel");
+
+    // The list of shortcuts.
+    send(WM_KEYDOWN,VK_F1);need(app.tipShown && app.tipFor==HelpItem,"F1 lists the shortcuts");
+    send(WM_KEYDOWN,VK_F1);need(!app.tipShown,"and hides them");
+    app.tipFor=None;send(WM_MOUSEMOVE,0,where(middle_(HelpItem)));need(app.tipFor==HelpItem && !app.tipShown,"so does pointing at the corner");
+    send(WM_TIMER,TipTimer);need(app.tipShown,"after a moment");
+    send(WM_KEYDOWN,VK_ESCAPE);need(!app.tipShown && IsWindow(app.window),"Escape closes only the list");
+    click(HelpItem);need(app.tipShown && app.tipFor==HelpItem,"a click shows it at once");
+    send(WM_MOUSEMOVE,0,where({c.area.x+200,c.area.y+20}));need(!app.tipShown,"and moving away hides it");
+    app.focus=GraphItem;
+    puts("PASS the list of shortcuts");
+
+    const auto knob=[&](double db){return Point{app.track().x+2,c.y(db)};};
+    need(app.track().y==c.area.y && app.track().h==c.area.h && app.knob()==c.y(0),"the volume is as tall as the graph, on the same scale");
+    const int dotBefore=c.selected;
+    const double dotWas=c.handle(0).y;
+    send(WM_LBUTTONDOWN,MK_LBUTTON,where(knob(0)));need(c.sliding && app.editor.volume()==0 && GetCapture()==app.window,"hold the volume knob");
+    send(WM_MOUSEMOVE,MK_LBUTTON,where(knob(-4)));send(WM_MOUSEMOVE,MK_LBUTTON,where(knob(-9)));
+    need(fabs(app.editor.volume()+9)<=.5 && c.selected==dotBefore,"the volume follows it");
+    need(fabs(c.handle(0).y-dotWas-(knob(-9).y-knob(0).y))<2 && fabs(app.knob()-knob(-9).y)<2,"and the dots and the knob move together");
+    Settings heard_;
+    apply();need(decode(pc.devices[0].sound,pc.devices[0].size,heard_) && heard_.is(c.settings()),"Windows hears it during the slide");
+    send(WM_MOUSEMOVE,MK_LBUTTON,where({0,-5000}));need(app.editor.volume()==12 && app.knob()==app.track().y,"it goes to the very top");
+    send(WM_MOUSEMOVE,MK_LBUTTON,where({0,5000}));need(app.editor.volume()==-24,"and at the bottom");
+    send(WM_MOUSEMOVE,MK_LBUTTON,where({0,knob(0).y+1}));need(app.editor.volume()==0 && !c.manual,"and catches on 0");
+    send(WM_MOUSEMOVE,MK_LBUTTON,where(knob(-12)));send(WM_LBUTTONUP,0,where(knob(-12)));
+    need(!c.sliding && GetCapture()!=app.window && fabs(app.editor.volume()+12)<=.5,"let go");
+    need(app.editor.undo(false) && app.editor.volume()==0 && app.editor.undo(true) && fabs(app.editor.volume()+12)<=.5,"one slide is one undo");
+    const double low=app.editor.volume();
+    send(WM_LBUTTONDOWN,MK_LBUTTON,where(knob(-12)));send(WM_MOUSEMOVE,MK_LBUTTON,where(knob(-3)));send(WM_KEYDOWN,VK_ESCAPE);
+    need(app.editor.volume()==low && !c.sliding,"Escape puts it back");
+    send(WM_LBUTTONDOWN,MK_LBUTTON,where(knob(-12)));send(WM_MOUSEMOVE,MK_LBUTTON,where(knob(-3)));ReleaseCapture();
+    need(!c.sliding,"losing the mouse lets go");
+    send(WM_LBUTTONDOWN,MK_LBUTTON,where(knob(-3)));send(WM_MOUSEMOVE,MK_LBUTTON,where(knob(-9)));send(WM_LBUTTONUP,0,where(knob(-9)));
+    const double set_=app.editor.volume();
+    send(WM_LBUTTONDOWN,MK_LBUTTON,where(knob(-9)));send(WM_MOUSEMOVE,MK_LBUTTON,where(knob(2)));back(knob(2));
+    need(app.editor.volume()==set_ && set_<-8 && !c.sliding,"right-click during a slide puts it back where it was");
+    back(knob(-9));need(app.editor.volume()==0 && !app.menu.count,"and at rest sets it to 0");
+    app.focus=VolumeField;app.showFocus=true;send(WM_KEYDOWN,VK_LEFT);send(WM_KEYDOWN,VK_DOWN);need(app.editor.volume()==-1,"and the arrow keys work");
+    send(WM_KEYDOWN,VK_RIGHT);send(WM_KEYDOWN,VK_UP);need(app.editor.volume()==0,"both ways");app.focus=GraphItem;
+    // A steady drag, faster than Windows ever gets round to a timer. No timer message is sent here.
+    apply();
+    const int heardBefore=pc.writes;
+    p=c.handle(0);send(WM_LBUTTONDOWN,MK_LBUTTON,where(p));
+    int step_=0;
+    for(const double end=now()+300;now()<end;Sleep(2))send(WM_MOUSEMOVE,MK_LBUTTON,where({p.x,p.y+10+(step_++%40)}));
+    need(pc.writes-heardBefore>=5,"the sound keeps up with a drag that never pauses");
+    const int was=pc.now;
+    pc.now=1;pc.clock+=1000;send(WM_TIMER,WatchTimer);need(c.dragging && !wcscmp(app.editor.device,L"Headphones (WH-1000XM3)"),"Windows isn't asked anything during a drag");pc.now=was;
+    send(WM_KEYDOWN,VK_ESCAPE);apply();
+    puts("PASS the volume slider, and sound during a fast drag");
+
+    // Menus by keyboard, and everything that should close one.
+    app.showFocus=false;
+    send(WM_KEYDOWN,VK_TAB);app.focus=SoundItem;send(WM_KEYDOWN,VK_RETURN);
+    need(app.menu.count && app.menu.owner==SoundItem && app.menu.current>=0,"Enter opens a menu with a row chosen");
+    send(WM_KEYDOWN,VK_HOME);need(app.menu.current==0,"Home");send(WM_KEYDOWN,VK_DOWN);need(app.menu.current==1,"Down");
+    send(WM_KEYDOWN,VK_UP);send(WM_KEYDOWN,VK_UP);need(app.menu.rows[app.menu.current].enabled && app.menu.current>1,"Up goes round to the end");
+    send(WM_KEYDOWN,'W');need(!wcscmp(app.menu.rows[app.menu.current].text,L"Warm"),"a letter finds a row");
+    const Settings still=c.settings();
+    send(WM_KEYDOWN,VK_ESCAPE);need(!app.menu.count && IsWindow(app.window) && c.settings().is(still) && app.focus==SoundItem,"Escape closes only the menu");
+    click(SoundItem);need(app.menu.count && app.menu.current<0,"the mouse opens one with nothing chosen");
+    click(SoundItem);need(!app.menu.count,"a second click closes it");
+    const bool power=app.editor.enabled;
+    click(SoundItem);click(PowerItem);need(!app.menu.count && app.editor.enabled==power,"a click elsewhere only closes it");
+    click(SoundItem);send(WM_ACTIVATE,WA_INACTIVE);need(!app.menu.count,"so does another window");
+    click(SoundItem);click(DeviceItem);pump(app);need(app.menu.owner==DeviceItem && app.menu.count,"but the other button opens its own");
+    row(L"");need(wcsstr(menuText,L"[-]Phase EQ " PHASE_VERSION),"the version is there to find");
+    send(WM_KEYDOWN,VK_ESCAPE);
+    right({200,-12});row(L"");need(app.menu.owner==WindowMenu && wcsstr(menuText,L"Maximise|Minimise|Move|Size|Close|"),"the title bar has Phase's menu too");
+    send(WM_KEYDOWN,VK_ESCAPE);
+    send(WM_SYSCOMMAND,SC_KEYMENU,L' ');need(app.menu.owner==WindowMenu && app.menu.current==0,"and Alt+Space");send(WM_KEYDOWN,VK_ESCAPE);
+    app.openBox(LoudField);
+    SendMessageW(app.box,WM_CONTEXTMENU,WPARAM(app.box),-1);need(app.menu.owner==BoxMenu && app.box && app.editing==LoudField,"a number box has one");
+    RECT over;GetWindowRect(app.box,&over);MapWindowPoints(nullptr,app.window,(POINT*)&over,2);
+    need(app.menu.at.y+app.menu.at.h<=over.top/app.scale || app.menu.at.y>=over.bottom/app.scale,"clear of the box");
+    SendMessageW(app.box,WM_KEYDOWN,VK_ESCAPE,0);need(!app.menu.count && app.editing==LoudField,"which stays open behind it");
+    SendMessageW(app.box,WM_KEYDOWN,VK_ESCAPE,0);need(!app.editing,"until Escape again");
+    puts("PASS menus by mouse and keyboard, and closing them");
+
+    // Shelves, from the ends of the line.
+    app.editor.choosePreset(0);app.refresh();
+    const Point tip_={c.area.x+2,c.y(0)};
+    send(WM_MOUSEMOVE,0,where(tip_));need(app.ghost && c.end(app.mouse)==Low,"the end of the line offers all the bass");
+    send(WM_LBUTTONDOWN,MK_LBUTTON,where(tip_));send(WM_MOUSEMOVE,MK_LBUTTON,where({tip_.x,tip_.y-40}));send(WM_LBUTTONUP,0,where({tip_.x,tip_.y-40}));
+    need(c.count==11 && c.bands[c.selected].kind==Low && c.bands[c.selected].hz==105 && c.bands[c.selected].db>1,"pulling it lifts all the bass");
+    c.replace({105,5.5,.7,Low});app.touched();send(WM_KEYDOWN,VK_UP);
+    app.arrange();need(c.bands[c.selected].db==6 && wcsstr(app.item(Dot+c.selected)->name,L"105 Hz and everything below"),"it says what it does");
+    const Point shelfAt=c.handle(unsigned(c.selected));
+    send(WM_LBUTTONDOWN,MK_LBUTTON,where(shelfAt));send(WM_MOUSEMOVE,MK_LBUTTON,where({shelfAt.x,shelfAt.y+25}));send(WM_LBUTTONUP,0,where({shelfAt.x,shelfAt.y+25}));
+    need(fabs(c.handle(unsigned(c.selected)).y-shelfAt.y-25)<2,"and follows the pointer");
+    menu(c.handle(unsigned(c.selected)),L"Change just around here");need(c.bands[c.selected].kind==Bell && c.bands[c.selected].q==1 && wcsstr(menuText,L"[x]Change all the bass"),"turn it into an ordinary dot");
+    menu(c.handle(unsigned(c.selected)),L"Change all the treble");need(c.bands[c.selected].kind==High && c.bands[c.selected].q==.7,"or the other way round");
+    puts("PASS all the bass or treble, from the ends of the line");
+    app.editor.choosePreset(3);app.refresh();c.selected=3;c.replace({1000,-3,2});app.touched();
 
     app.openBox(NameField);SetWindowTextW(app.box,L"  Late night ");SendMessageW(app.box,WM_KEYDOWN,VK_RETURN,0);
     need(app.editor.kept && !wcscmp(app.editor.name,L"Late night") && app.editor.clean() && !questions,"save a sound");
@@ -172,26 +309,53 @@ static void drive(App& app,Pretend& pc) {
     app.openBox(NameField);SetWindowTextW(app.box,L"late NIGHT");answer=false;SendMessageW(app.box,WM_KEYDOWN,VK_RETURN,0);
     need(questions==1 && !app.editor.kept,"replacing asks first");answer=true;
     app.openBox(NameField);SetWindowTextW(app.box,L"Unfinished");SetFocus(app.window);need(!app.editing && !app.editor.kept,"clicking away from a name saves nothing");
-    copy(wanted,L"Late night");click(SoundItem);
+    click(SoundItem);need(take(L"Late night"),"the saved sound is listed");
     need(app.editor.kept && c.bands[3].hz==1000 && wcsstr(menuText,L"[x]Warm|") && wcsstr(menuText,L"Late night|"),"load it again");
     click(SideB);need(app.editor.isB && !app.editor.kept,"B");click(SideA);need(!app.editor.isB && app.editor.kept,"A");
     const bool on=app.editor.enabled;
     click(PowerItem);need(on && !app.editor.enabled && !wcscmp(app.powerText(),L"EQ off"),"EQ off");click(PowerItem);need(app.editor.enabled,"EQ on");
     puts("PASS saving, loading, A and B, and the EQ switch");
 
-    copy(wanted,L"Speakers");click(DeviceItem);pump(app);
-    need(!wcscmp(app.editor.device,L"Speakers") && pc.now==1 && pc.plays==1 && wcsstr(status(),L"Now playing on Speakers") && wcsstr(menuText,L"[x]Headphones (WH-1000XM3)|"),"one click switches the device and the sound");
-    need(wcsstr(menuText,L"Dock && Monitor") && wcsstr(menuText,L"Remove Phase"),"the list is plain");
-    need(questions==1 && !pc.adds,"without asking anything");
-    pc.playFails=true;copy(wanted,L"Headphones");click(DeviceItem);pump(app);
-    need(wcsstr(status(),L"Pick it in Windows") && pc.now==1,"a switch Windows ignores is admitted");pc.playFails=false;
-    pc.devices[1].connected=false;copy(wanted,L"Headphones");
-    pc.devices[1].connected=true;
+    // A saved sound's own page: right-click, the dots at its end, or Right.
+    const Settings mine=c.settings();
+    click(SoundItem);right(middle_(RowItem+row(L"Late night")));
+    need(app.menu.page>=0 && take(L"Rename") && app.editing==NameField,"right-click a saved sound to rename it");
+    wchar_t typed[64];GetWindowTextW(app.box,typed,64);need(!wcscmp(typed,L"Late night"),"starting from its name");
+    SetWindowTextW(app.box,L"Night");SendMessageW(app.box,WM_KEYDOWN,VK_RETURN,0);
+    need(!wcscmp(app.editor.name,L"Night") && app.editor.kept && c.settings().is(mine) && wcsstr(status(),L"Renamed to"),"renamed");
+    app.editor.saveAs(L"Other",false);
+    click(SoundItem);{const int i=row(L"Other");const Box b=app.item(RowItem+i)->at;const Point end={b.x+b.w-10,b.y+b.h/2};
+        send(WM_LBUTTONDOWN,MK_LBUTTON,where(end));send(WM_LBUTTONUP,0,where(end));}
+    need(app.menu.page>=0 && take(L"Rename"),"or click the dots");
+    SetWindowTextW(app.box,L"night");SendMessageW(app.box,WM_KEYDOWN,VK_RETURN,0);
+    need(!wcscmp(app.editor.name,L"Other") && wcsstr(status(),L"already have a sound called"),"not over another sound");
+    app.keys=true;app.activate(SoundItem);
+    while(wcscmp(app.menu.rows[app.menu.current].text,L"Other"))send(WM_KEYDOWN,VK_DOWN);
+    send(WM_KEYDOWN,VK_RIGHT);need(app.menu.page>=0,"or press Right");
+    send(WM_KEYDOWN,VK_LEFT);need(app.menu.page<0 && !wcscmp(app.menu.rows[app.menu.current].text,L"Other"),"Left goes back to it");
+    send(WM_KEYDOWN,VK_RIGHT);questions=0;answer=false;take(L"Delete");need(questions==1 && wcsstr(asked,L"Delete “Other”") && app.editor.kept,"deleting asks first");
+    answer=true;click(SoundItem);right(middle_(RowItem+row(L"Other")));take(L"Delete");need(questions==2 && !app.editor.kept,"and then deletes");
+    click(SoundItem);need(!take(L"Other") && wcsstr(menuText,L"Night|"),"only that one");
+    questions=1;
 
-    wcscpy(wanted,L"Dock");pc.refuse=true;click(DeviceItem);pump(app);
+    // Paste. The clipboard is the person's own, so the test never touches it.
+    c.load(mine);app.touched();
+    app.editor.paste(readText(L"Preamp: -6 dB\nFilter 1: ON LSC Fc 105 Hz Gain 6 dB Q 0.70"));app.touched();
+    need(c.count==1 && c.bands[0].kind==Low && !c.manual && app.item(UndoItem) && wcsstr(status(),L"Pasted 1 dot"),"a pasted sound plays at once");
+    click(UndoItem);need(c.settings().is(mine),"and can be undone");
+    puts("PASS renaming, deleting and pasting");
+
+    device(L"Speakers");
+    need(!wcscmp(app.editor.device,L"Speakers") && pc.now==1 && pc.plays==1 && wcsstr(status(),L"Now playing on Speakers") && wcsstr(menuText,L"[x]Headphones (WH-1000XM3)|"),"one click switches the device and the sound");
+    need(wcsstr(menuText,L"Dock & Monitor") && wcsstr(menuText,L"Remove Phase"),"the list is plain");
+    need(questions==1 && !pc.adds,"without asking anything");
+    pc.playFails=true;device(L"Headphones");
+    need(wcsstr(status(),L"Pick it in Windows") && pc.now==1,"a switch Windows ignores is admitted");pc.playFails=false;
+
+    pc.refuse=true;device(L"Dock");
     need(wcsstr(status(),L"Audio enhancements are off") && questions==1 && !pc.adds,"a device that can't is explained before anyone is asked");pc.refuse=false;
-    answer=false;click(DeviceItem);pump(app);need(questions==2 && !pc.adds && !wcscmp(status(),L"Nothing changed."),"no means no");
-    answer=true;pc.declined=true;click(DeviceItem);pump(app);need(pc.adds==1 && !app.locked && !wcscmp(status(),L"Nothing changed."),"declining Windows' question changes nothing");pc.declined=false;
+    answer=false;device(L"Dock");need(questions==2 && !pc.adds && !wcscmp(status(),L"Nothing changed."),"no means no");
+    answer=true;pc.declined=true;device(L"Dock");need(pc.adds==1 && !app.locked && !wcscmp(status(),L"Nothing changed."),"declining Windows' question changes nothing");pc.declined=false;
     static App* watched;
     static Settings before;
     watched=&app;before=c.settings();
@@ -199,11 +363,11 @@ static void drive(App& app,Pretend& pc) {
         SendMessageW(watched->window,WM_KEYDOWN,VK_UP,0);SendMessageW(watched->window,WM_KEYDOWN,VK_DELETE,0);
         need(watched->locked && watched->curve.settings().is(before),"the window holds still during setup");
     };
-    click(DeviceItem);pump(app);pc.during=nullptr;
+    device(L"Dock");pc.during=nullptr;
     need(wcsstr(asked,L"Set up Phase on Dock & Monitor") && pc.adds==2 && !wcscmp(app.editor.device,L"Dock & Monitor") && app.editor.linked && pc.now==2 && !app.locked,"setup ends on the new device");
-    copy(wanted,L"Headphones");click(DeviceItem);pump(app);need(pc.now==0 && pc.adds==2 && app.editor.linked,"and is never needed again");
+    device(L"Headphones");need(pc.now==0 && pc.adds==2 && app.editor.linked,"and is never needed again");
     pc.now=1;pc.clock+=1000;send(WM_TIMER,WatchTimer);need(!wcscmp(app.editor.device,L"Speakers"),"the window follows Windows");
-    copy(wanted,L"Remove Phase");click(DeviceItem);pump(app);
+    device(L"Remove Phase");
     need(wcsstr(asked,L"Remove Phase from all") && !app.editor.linked && !wcscmp(app.powerText(),L"Set up") && wcsstr(status(),L"Original sound restored"),"removal");
     click(PowerItem);pump(app);need(app.editor.linked && pc.devices[1].ready,"the Set up button sets up this device");
     need(!wcsstr(asked,L"safety setting"),"the Windows setting only comes up when it must change");
@@ -277,35 +441,263 @@ static void pictures(App& app,Pretend& pc,const wchar_t* folder) {
     picture(app,folder,L"10-contrast",804,521,1);paint_=Palette();
     picture(app,folder,L"11-large-200",1160,700,2);
     pc.accepting=false;look();picture(app,folder,L"12-fix",804,521,1);picture(app,folder,L"13-fix-smallest",MinWidth,MinHeight,1);pc.accepting=true;look();
-    puts("PASS thirteen pictures, with no overlaps at any size");
+
+    // Phase's own menus, question and tooltip.
+    const auto shot=[&](const wchar_t* name,int owner,const Point* at,int row,double w,double h,float scale){
+        app.keys=false;app.menuFor(owner,at);need(app.menu.count,"a menu to draw");
+        app.menu.current=row;picture(app,folder,name,w,h,scale);app.closeMenu();
+    };
+    app.inside=false;
+    app.editor.choosePreset(0);app.ghost=app.inside=true;picture(app,folder,L"27-end",804,521,1);app.ghost=app.inside=false;
+    app.curve.add(105,Low);app.curve.replace({105,6,.7,Low});app.touched();picture(app,folder,L"28-flat-bass",804,521,1);
+    app.editor.choosePreset(3);app.curve.add(105,Low);app.curve.replace({105,5,.7,Low});app.touched();app.editor.apply();look();
+    picture(app,folder,L"14-shelf",804,521,1);
+    const Point dot=app.curve.handle(unsigned(app.curve.selected)),space={app.curve.area.x+300,app.curve.area.y+30};
+    app.menuDot=app.curve.selected;shot(L"15-dot-menu",GraphItem,&dot,1,804,521,1);
+    app.menuDot=-1;app.menuHz=440;shot(L"16-graph-menu",GraphItem,&space,0,804,521,1.5f);
+    static const wchar_t* const some[]={L"Car",L"Late night",L"Podcasts",L"XM3 corrected",L"Vinyl",L"Cricket on the radio",L"Films"};
+    for(const wchar_t* s:some)app.editor.saveAs(s,true);
+    app.editor.say(L"");
+    shot(L"17-sound-menu",SoundItem,nullptr,int(PresetCount)+2,804,521,1);
+    shot(L"18-sound-menu-smallest",SoundItem,nullptr,2,MinWidth,MinHeight,1);
+    pc.list(app.devices);shot(L"19-device-menu",DeviceItem,nullptr,1,804,521,1);
+    app.keys=false;app.menuFor(SoundItem);app.build(SoundItem,1);app.showMenu(SoundItem);app.menu.current=1;picture(app,folder,L"20-saved-page",804,521,1);app.closeMenu();
+    app.asking=true;copy(app.askTitle,L"Set up Phase on Headphones (WH-1000XM3) and your other devices?");copy(app.askYes,L"Allow and set up");
+    copy(app.askBody,wcsstr(asked,L"\n\n")+2);
+    picture(app,folder,L"21-question",804,521,1);app.showFocus=true;app.askOn=AskNo;picture(app,folder,L"22-question-focus",804,521,1);app.showFocus=false;app.askOn=AskYes;
+    copy(app.askTitle,L"Put your original sound back and remove Phase EQ?");copy(app.askYes,L"Remove");
+    copy(app.askBody,L"Sound will stop for a moment and Windows will ask for permission. Your saved sounds are kept.");
+    app.bare=true;{const double w=app.width;app.width=470;const double h=app.cardHeight();app.width=w;picture(app,folder,L"23-uninstall",470,h,1);}app.bare=false;
+    app.asking=false;app.arrange();
+    app.tipShown=true;app.tipFor=Dot+app.curve.selected;picture(app,folder,L"24-tooltip",804,521,1);
+    app.tipFor=VolumeSlider;app.hover=VolumeSlider;app.curve.volume(-6);picture(app,folder,L"25-volume",804,521,1.5f);app.hover=None;app.curve.volume(0);
+    app.tipFor=HelpItem;picture(app,folder,L"29-shortcuts",804,521,1);picture(app,folder,L"30-shortcuts-smallest",MinWidth,MinHeight,1);app.tipShown=false;app.tipFor=None;
+    paint_.contrast=true;
+    paint_.back=paint_.base=paint_.panel=0;paint_.ink=paint_.soft=paint_.accent=paint_.warn=paint_.off=0xFFFFFF;
+    paint_.second=paint_.select=paint_.hot=0x1AEBFF;paint_.onSelect=0;paint_.line=paint_.rail=0x3FF23F;
+    shot(L"26-menu-contrast",SoundItem,nullptr,1,804,521,1);paint_=Palette();
+    puts("PASS thirty pictures, with no overlaps at any size");
 }
 
 static int compare(const void* a,const void* b){const double d=*(const double*)a-*(const double*)b;return (d>0)-(d<0);}
-static void timing(App& app,D2D1_RENDER_TARGET_TYPE kind,const char* name) {
+// Every part of the window that moves, through the real window messages. One message, one frame.
+static void timing(App& app,const char* size) {
     constexpr int Count=300;
     static double whole[Count];
-    app.lose();app.kind=kind;
-    const Point p=app.curve.handle(unsigned(app.curve.selected));
-    need(app.curve.press(p,false,false,false),"grab for timing");
-    FILETIME x,k0,u0,k1,u1;
-    for(int i=-20;i<Count;++i) {
-        if(!i)GetProcessTimes(GetCurrentProcess(),&x,&x,&k0,&u0);
-        // A new curve every frame, as in a fast drag.
-        const double begin=now();
-        app.curve.drag({p.x,p.y+60*sin(i*.13)+4},false);
-        app.editor.edited();
-        need(SUCCEEDED(app.paint()),"timed frame");
-        if(i>=0)whole[i]=now()-begin;
+    const auto where=[&](Point p){return MAKELPARAM(int(p.x*app.scale+.5),int(p.y*app.scale+.5));};
+    const auto send=[&](UINT m,WPARAM w=0,LPARAM l=0){SendMessageW(app.window,m,w,l);};
+    const auto scene=[&](const char* name,auto&& begin,auto&& frame,auto&& end) {
+        FILETIME x,k0={},u0={},k1,u1;
+        int missed=0,under60=0,under144=0;
+        begin();
+        for(int i=-20;i<Count;++i) {
+            if(!i)GetProcessTimes(GetCurrentProcess(),&x,&x,&k0,&u0);
+            const unsigned drawn=app.frames;
+            const double from=now();
+            frame(i);
+            app.redraw();
+            UpdateWindow(app.window);
+            if(app.frames==drawn) {
+                // Someone using the PC can minimise it. Bring it back and time that frame again.
+                printf("  a frame was not drawn: minimised %d, visible %d\n",IsIconic(app.window),IsWindowVisible(app.window));
+                need(++missed<5,"every timed frame is drawn");
+                ShowWindow(app.window,SW_SHOWNOACTIVATE);SetWindowPos(app.window,HWND_BOTTOM,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
+                --i;continue;
+            }
+            if(i>=0)whole[i]=now()-from;
+        }
+        GetProcessTimes(GetCurrentProcess(),&x,&x,&k1,&u1);
+        end();
+        const double work=((k1.dwLowDateTime-k0.dwLowDateTime)+(u1.dwLowDateTime-u0.dwLowDateTime))/1e4;
+        qsort(whole,Count,sizeof *whole,compare);
+        for(double t:whole){under60+=t>1000./60;under144+=t>1000./144;}
+        printf("%-11s %-12s %5.2f ms = %4.0f a second, 95%% %5.2f ms, worst %6.2f ms, too slow for 60 Hz %3d, for 144 Hz %3d of %d, CPU %5.2f ms\n",
+            size,name,whole[Count/2],1000/whole[Count/2],whole[Count*95/100],whole[Count-1],under60,under144,Count,work/Count);
+    };
+    const auto none=[]{};
+    Point p={};
+    const auto release=[&]{send(WM_KEYDOWN,VK_ESCAPE);};
+    scene("drag a dot",[&]{p=app.curve.handle(unsigned(app.curve.selected));send(WM_LBUTTONDOWN,MK_LBUTTON,where(p));need(app.curve.dragging,"grab for timing");},
+        [&](int i){send(WM_MOUSEMOVE,MK_LBUTTON,where({p.x,p.y+60*sin(i*.13)+4}));if(i%4==0)send(WM_TIMER,ApplyTimer);},release);
+    scene("volume",[&]{const Box t=app.track();p={t.x+2,app.curve.y(0)};send(WM_LBUTTONDOWN,MK_LBUTTON,where(p));need(app.curve.sliding,"hold the volume for timing");},
+        [&](int i){send(WM_MOUSEMOVE,MK_LBUTTON,where({p.x,p.y+60*sin(i*.13)}));if(i%4==0)send(WM_TIMER,ApplyTimer);},release);
+    scene("pointing",none,[&](int i){send(WM_MOUSEMOVE,0,where({app.curve.area.x+app.curve.area.w*(.5+.45*sin(i*.05)),app.curve.y(app.curve.at(1000))}));},none);
+    scene("dot picked",none,[&](int i){if(i%20==0)send(WM_KEYDOWN,i%40?VK_LEFT:VK_RIGHT);},none);
+    scene("sound menu",[&]{app.activate(SoundItem);need(app.menu.count,"a menu for timing");},
+        [&](int i){const Box b=app.menu.box(unsigned(i+20)%app.menu.count);send(WM_MOUSEMOVE,0,where({b.x+20,b.y+b.h/2}));},release);
+    scene("shortcuts",[&]{app.showHelp();},[](int){},[&]{app.hideTip();});
+    RECT r;GetWindowRect(app.window,&r);
+    scene("resizing",none,[&](int i){SetWindowPos(app.window,nullptr,0,0,r.right-r.left-(i&31),r.bottom-r.top-(i&31),SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE|SWP_NOSENDCHANGING);},
+        [&]{SetWindowPos(app.window,nullptr,0,0,r.right-r.left,r.bottom-r.top,SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE|SWP_NOSENDCHANGING);});
+}
+// Dragging the window's edge: how much is Windows, and how much is ours.
+static LRESULT CALLBACK plainWindow(HWND h,UINT m,WPARAM w,LPARAM l) {
+    if(m==WM_PAINT){PAINTSTRUCT ps;HDC dc=BeginPaint(h,&ps);FillRect(dc,&ps.rcPaint,(HBRUSH)GetStockObject(BLACK_BRUSH));EndPaint(h,&ps);return 0;}
+    return m==WM_ERASEBKGND?1:DefWindowProcW(h,m,w,l);
+}
+static void resizing(App& app) {
+    WNDCLASSW c={};
+    c.lpfnWndProc=plainWindow;c.hInstance=GetModuleHandleW(nullptr);c.lpszClassName=L"PhaseEQPlain";
+    RegisterClassW(&c);
+    HWND bare_=CreateWindowExW(WS_EX_NOACTIVATE,c.lpszClassName,L"",WS_OVERLAPPEDWINDOW,0,0,100,100,nullptr,nullptr,c.hInstance,nullptr);
+    need(bare_,"an empty window");
+    ShowWindow(bare_,SW_SHOWNOACTIVATE);
+    const SIZE sizes[]={{int(820*app.scale),int(560*app.scale)},{1920,1200},{3840,2160}};
+    constexpr UINT quiet=SWP_NOMOVE|SWP_NOACTIVATE|SWP_NOSENDCHANGING;
+    for(const SIZE& s:sizes)for(int mine=0;mine<2;++mine) {
+        HWND w=mine?app.window:bare_;
+        static double moved[300],drawn[300],whole[300];
+        SetWindowPos(w,HWND_BOTTOM,0,0,s.cx,s.cy,quiet);UpdateWindow(w);
+        for(int i=-20;i<300;++i) {
+            const double a=now();
+            SetWindowPos(w,HWND_BOTTOM,0,0,s.cx-(i&31),s.cy-(i&31),quiet);
+            const double b=now();
+            InvalidateRect(w,nullptr,FALSE);UpdateWindow(w);
+            if(i>=0){moved[i]=b-a;drawn[i]=now()-b;whole[i]=now()-a;}
+        }
+        double* const all[]={moved,drawn,whole};
+        for(double* k:all)qsort(k,300,sizeof *k,compare);
+        printf("%4ld by %4ld, %-15s resize %6.2f ms, draw %6.2f ms, together %6.2f ms, 95%% %6.2f ms\n",s.cx,s.cy,mine?"Phase EQ":"an empty window",moved[150],drawn[150],whole[150],whole[285]);
     }
-    GetProcessTimes(GetCurrentProcess(),&x,&x,&k1,&u1);
-    app.curve.release();app.editor.dragEnded();
-    const double work=((k1.dwLowDateTime-k0.dwLowDateTime)+(u1.dwLowDateTime-u0.dwLowDateTime))/1e4;
-    qsort(whole,Count,sizeof *whole,compare);
-    PROCESS_MEMORY_COUNTERS_EX m={};
-    m.cb=sizeof m;
-    GetProcessMemoryInfo(GetCurrentProcess(),(PROCESS_MEMORY_COUNTERS*)&m,sizeof m);
-    printf("%s: frame median %.2f ms, 95%% %.2f ms, worst %.2f ms, CPU %.2f ms a frame, private memory %.1f MB\n",
-        name,whole[Count/2],whole[Count*95/100],whole[Count-1],work/Count,m.PrivateUsage/1048576.);
+    DestroyWindow(bare_);
+}
+// What each kind of mark costs by itself, over an empty picture.
+static void pieces(App& app) {
+    ID2D1HwndRenderTarget* on=app.target;
+    ID2D1SolidColorBrush* ink=app.brushes.solid;
+    const Box a=app.curve.area;
+    double empty=0;
+    const auto cost=[&](const char* name,auto&& draw) {
+        static double took[200];
+        for(int i=-10;i<200;++i) {
+            const double from=now();
+            on->BeginDraw();on->Clear(D2D1::ColorF(0x101419));
+            draw();
+            need(SUCCEEDED(on->EndDraw()),"a piece");
+            if(i>=0)took[i]=now()-from;
+        }
+        qsort(took,200,sizeof *took,compare);
+        if(!empty)empty=took[100];
+        printf("  %-26s %5.2f ms\n",name,took[100]-(strcmp(name,"nothing, just showing it")?empty:0));
+    };
+    ID2D1PathGeometry* wave=nullptr;
+    need(SUCCEEDED(app.trace(app.curve.line,&wave)),"a wave to time");
+    cost("nothing, just showing it",[]{});
+    cost("filling the curve",[&]{on->FillGeometry(wave,ink);});
+    cost("filling it, in colours",[&]{on->FillGeometry(wave,app.brushes.spectrum);});
+    cost("drawing the line",[&]{on->DrawGeometry(wave,ink,2.2f);});
+    cost("drawing it, in colours",[&]{on->DrawGeometry(wave,app.brushes.spectrum,2.2f);});
+    cost("making the curve",[&]{ID2D1PathGeometry* g=nullptr;app.trace(app.curve.line,&g);drop(g);});
+    cost("40 words",[&]{for(int i=0;i<40;++i)on->DrawText(L"20 Hz",5,centred,{float(a.x+i%8*60),float(a.y+i/8*30),float(a.x+i%8*60+60),float(a.y+i/8*30+20)},ink,D2D1_DRAW_TEXT_OPTIONS_CLIP);});
+    cost("40 words, not clipped",[&]{for(int i=0;i<40;++i)on->DrawText(L"20 Hz",5,centred,{float(a.x+i%8*60),float(a.y+i/8*30),float(a.x+i%8*60+60),float(a.y+i/8*30+20)},ink);});
+    cost("10 rounded boxes",[&]{for(int i=0;i<10;++i)on->FillRoundedRectangle({{float(a.x+i*50),float(a.y),float(a.x+i*50+40),float(a.y+30)},6,6},ink);});
+    cost("10 outlines",[&]{for(int i=0;i<10;++i)on->DrawRoundedRectangle({{float(a.x+i*50),float(a.y),float(a.x+i*50+40),float(a.y+30)},6,6},ink);});
+    cost("20 circles",[&]{for(int i=0;i<20;++i)on->FillEllipse({{float(a.x+i*20),float(a.y+20)},5,5},ink);});
+    cost("15 straight lines",[&]{for(int i=0;i<15;++i)on->DrawLine({float(a.x+i*20),float(a.y)},{float(a.x+i*20),float(a.y+a.h)},ink);});
+    const auto word=[&](int i){on->DrawText(L"20 Hz",5,centred,{float(a.x+i*30),float(a.y+40),float(a.x+i*30+60),float(a.y+60)},ink);};
+    const auto rule=[&](int i){on->DrawLine({float(a.x+i*30),float(a.y)},{float(a.x+i*30),float(a.y+a.h)},ink);};
+    cost("15 lines, then 15 words",[&]{for(int i=0;i<15;++i)rule(i);for(int i=0;i<15;++i)word(i);});
+    cost("15 lines and words in turn",[&]{for(int i=0;i<15;++i){rule(i);word(i);}});
+    cost("one clipped line of words",[&]{on->DrawText(L"Version A is working. It stays on after you close this window.",62,small,{float(a.x),float(a.y),float(a.x+400),float(a.y+36)},ink,D2D1_DRAW_TEXT_OPTIONS_CLIP);});
+    cost("the same, not clipped",[&]{on->DrawText(L"Version A is working. It stays on after you close this window.",62,small,{float(a.x),float(a.y),float(a.x+400),float(a.y+36)},ink);});
+    on->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+    cost("in turn, plain smoothing",[&]{for(int i=0;i<15;++i){rule(i);word(i);}});
+    on->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_DEFAULT);
+    cost("a clipped area",[&]{on->PushAxisAlignedClip({float(a.x),float(a.y),float(a.x+a.w),float(a.y+a.h)},D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);rule(1);on->PopAxisAlignedClip();});
+    cost("the whole picture",[&]{app.render(on,app.brushes,app.scale);});
+    on->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+    cost("the same, plain smoothing",[&]{app.render(on,app.brushes,app.scale);});
+    on->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_DEFAULT);
+    drop(wave);
+}
+// The real message loop, at the pace of this screen: the glow, with the mouse moving across it.
+static void pace(App& app) {
+    DEVMODEW mode={};
+    mode.dmSize=sizeof mode;
+    EnumDisplaySettingsW(nullptr,ENUM_CURRENT_SETTINGS,&mode);
+    unsigned total=0,late=0;
+    double spent=0,worst=0;
+    for(int k=0;k<10;++k) {
+        app.pick(k%int(app.curve.count));
+        const double from=now();
+        double last=from;
+        unsigned drawn=app.frames;
+        for(MSG m;app.pulseAt && now()-from<1000 && GetMessageW(&m,nullptr,0,0)>0;) {
+            DispatchMessageW(&m);
+            if(app.frames==drawn)continue;
+            const double t=now(),gap=t-last;
+            last=t;total+=app.frames-drawn;drawn=app.frames;
+            worst=fmax(worst,gap);late+=gap>1500./mode.dmDisplayFrequency;
+        }
+        spent+=last-from;
+        need(!app.pulseAt,"the glow ends");
+    }
+    printf("the glow on this %lu Hz screen: %.0f pictures a second, %u of %u late, longest gap %.1f ms\n",mode.dmDisplayFrequency,1000*total/spent,late,total,worst);
+}
+// Where the time of one frame goes.
+static void parts(App& app) {
+    double placed=0,asked_=0,drawn=0;
+    for(int i=-20;i<200;++i) {
+        app.curve.drag({0,0},false);
+        const double a=now();
+        app.arrange();
+        const double b=now();
+        app.target->BeginDraw();
+        need(SUCCEEDED(app.render(app.target,app.brushes,app.scale)),"a frame in parts");
+        const double c=now();
+        need(SUCCEEDED(app.target->EndDraw()),"its end");
+        if(i>=0){placed+=b-a;asked_+=c-b;drawn+=now()-c;}
+    }
+    printf("one frame: placing things %.2f ms, describing the picture %.2f ms, drawing and showing it %.2f ms\n",placed/200,asked_/200,drawn/200);
+}
+static void timings(App& app,D2D1_RENDER_TARGET_TYPE kind) {
+    app.lose();app.kind=kind;
+    // Behind everything else, so nobody has to close it and the pictures still reach the screen.
+    SetWindowPos(app.window,HWND_BOTTOM,0,0,0,0,SWP_NOSIZE|SWP_NOACTIVATE);
+    const RECT sizes[]={{0,0,820,560},{0,0,GetSystemMetrics(SM_CXSCREEN),GetSystemMetrics(SM_CYSCREEN)},{0,0,3840,2160}};
+    static const char* const names[]={"window","full screen","4K"};
+    for(int i=0;i<3;++i) {
+        const double s=i?1:app.scale;
+        SetWindowPos(app.window,nullptr,0,0,int(sizes[i].right*s),int(sizes[i].bottom*s),SWP_NOZORDER|SWP_NOACTIVATE|SWP_NOSENDCHANGING);
+        RECT r;GetClientRect(app.window,&r);
+        printf("\n%s, %ld by %ld pixels, drawn by the %s\n",names[i],r.right,r.bottom,kind==D2D1_RENDER_TARGET_TYPE_SOFTWARE?"processor":"graphics card");
+        timing(app,names[i]);
+        parts(app);
+        PROCESS_MEMORY_COUNTERS_EX m={};
+        m.cb=sizeof m;
+        GetProcessMemoryInfo(GetCurrentProcess(),(PROCESS_MEMORY_COUNTERS*)&m,sizeof m);
+        printf("private memory %.1f MB\n",m.PrivateUsage/1048576.);
+    }
+}
+// What the window asks Windows while it draws. Any of these can hold up a frame.
+// It writes only the sound a device already has, and never to the one that is playing.
+static void calls() {
+    static Windows real;
+    static Devices all;
+    wchar_t playing[IdMax],name[TextMax];
+    BYTE data[BytesMax],extra[16+24*64];
+    unsigned size=0;
+    const auto time=[](const char* what,auto&& call) {
+        constexpr int Count=100;
+        double took[Count];
+        for(double& t:took){const double from=now();call();t=now()-from;}
+        qsort(took,Count,sizeof *took,compare);
+        printf("%-34s median %6.3f ms, worst %6.3f ms\n",what,took[Count/2],took[Count-1]);
+    };
+    need(real.playing(playing) && real.list(all),"read the devices");
+    time("which device is playing",[&]{real.playing(playing);});
+    time("is Phase on it",[&]{real.on(playing);});
+    time("its name",[&]{real.label(playing,name);});
+    time("its sound",[&]{real.read(playing,data,size);});
+    time("is the setting on",[&]{real.accepts();});
+    time("the engine's report",[&]{real.report(extra,sizeof extra);});
+    time("is anything playing",[&]{real.sounding(playing);});
+    for(unsigned i=0;i<all.count;++i) {
+        const wchar_t* id=all.list[i].id;
+        if(!wcscmp(id,playing) || !real.on(id) || !real.read(id,data,size) || !size)continue;
+        time("writing a sound (same one back)",[&]{need(real.write(id,data,size),"write it back");});
+        break;
+    }
 }
 
 int wmain(int count,wchar_t** words) {
@@ -324,36 +716,101 @@ int wmain(int count,wchar_t** words) {
         return 0;
     }
     need(SUCCEEDED(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED)) && SUCCEEDED(openGraphics()),"graphics");
+    if(!wcscmp(words[1],L"calls")){calls();return 0;}
     static App app;
     static Pretend pc;
     wchar_t data[MAX_PATH];
     swprintf(data,MAX_PATH,L"%ls\\test-%u",words[2],unsigned(GetCurrentProcessId()));
     need(CreateDirectoryW(data,nullptr),"a fresh folder for test files");
-    app.ask=reply;app.popup=chooseByName;
+    app.ask=reply;
     need(app.open(pc,data),"window");
     ShowWindow(app.window,SW_SHOWNOACTIVATE);
     UpdateWindow(app.window);
-    if(!wcscmp(words[1],L"measure")) {
+    // Windows slows down windows at the back to save power. Ask for what the one in use gets.
+    PROCESS_POWER_THROTTLING_STATE full={PROCESS_POWER_THROTTLING_CURRENT_VERSION,PROCESS_POWER_THROTTLING_EXECUTION_SPEED,0};
+    need(SetProcessInformation(GetCurrentProcess(),ProcessPowerThrottling,&full,sizeof full),"full speed");
+    if(!wcscmp(words[1],L"resizing")){app.editor.choosePreset(3);resizing(app);}
+    else if(!wcscmp(words[1],L"pieces")) {
+        app.editor.choosePreset(3);
+        SetWindowPos(app.window,HWND_BOTTOM,0,0,0,0,SWP_NOSIZE|SWP_NOACTIVATE);
+        static const D2D1_RENDER_TARGET_TYPE kinds[]={D2D1_RENDER_TARGET_TYPE_SOFTWARE,D2D1_RENDER_TARGET_TYPE_HARDWARE};
+        for(auto kind:kinds) {
+            app.lose();app.kind=kind;app.redraw();UpdateWindow(app.window);
+            need(app.target,"something to draw on");
+            puts(kind==D2D1_RENDER_TARGET_TYPE_SOFTWARE?"by the processor":"by the graphics card");
+            pieces(app);
+        }
+    } else if(!wcscmp(words[1],L"measure")) {
         app.editor.choosePreset(3);
         // Software first. Memory taken by the graphics driver is not given back.
-        timing(app,D2D1_RENDER_TARGET_TYPE_SOFTWARE,"software");
-        SetWindowPos(app.window,nullptr,0,0,GetSystemMetrics(SM_CXSCREEN),GetSystemMetrics(SM_CYSCREEN),SWP_NOZORDER|SWP_NOACTIVATE);
-        RECT r;GetClientRect(app.window,&r);
-        printf("Full screen, %ld by %ld pixels\n",r.right,r.bottom);
-        timing(app,D2D1_RENDER_TARGET_TYPE_SOFTWARE,"software");
+        timings(app,D2D1_RENDER_TARGET_TYPE_SOFTWARE);
+        timings(app,D2D1_RENDER_TARGET_TYPE_HARDWARE);
+        app.lose();app.kind=D2D1_RENDER_TARGET_TYPE_SOFTWARE;
+        SetWindowPos(app.window,nullptr,0,0,int(820*app.scale),int(560*app.scale),SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE);
+        pace(app);
     } else if(!wcscmp(words[1],L"ask")) {
-        // The real question, about pretend devices. Cancels itself.
+        // The real question, about pretend devices, answered in every way there is.
+        static App* on;
+        static int way;
+        static bool tried;
+        on=&app;
         for(auto& d:pc.devices)d.ready=false;
         pc.accepting=false;app.editor.open(nullptr);app.refresh();
         app.ask=askPerson;
-        SetTimer(nullptr,0,3000,[](HWND,UINT,UINT_PTR,DWORD){if(HWND box=FindWindowW(L"#32770",L"Phase EQ"))PostMessageW(box,WM_CLOSE,0,0);});
+        SetWindowPos(app.window,nullptr,0,0,10,10,SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE); // The smallest it goes.
+        RECT small_;GetWindowRect(app.window,&small_);
         puts("ready");fflush(stdout);
-        const double began=now();
-        app.welcome();pump(app);
-        wchar_t said[TextMax];app.editor.status(said);
-        if(pc.adds || wcscmp(said,L"Nothing changed."))printf("After %.0f ms it was answered %s, and the window says: %ls\n",now()-began,pc.adds?"yes":"no",said);
-        need(!pc.adds && !wcscmp(said,L"Nothing changed."),"closing the real question changes nothing");
-        puts("PASS the real question opens, and closing it changes nothing");
+        const UINT_PTR poke=SetTimer(nullptr,0,100,[](HWND,UINT,UINT_PTR,DWORD){
+            if(!on->asking || tried)return;
+            tried=true;
+            const auto press=[](int id,bool twice=false){const Box b=on->item(id)->at;const LPARAM l=MAKELPARAM(int((b.x+b.w/2)*on->scale),int((b.y+b.h/2)*on->scale));
+                SendMessageW(on->window,twice?WM_LBUTTONDBLCLK:WM_LBUTTONDOWN,MK_LBUTTON,l);SendMessageW(on->window,WM_LBUTTONUP,0,l);};
+            const auto tap=[](WPARAM w,LPARAM l=0){SendMessageW(on->window,WM_KEYDOWN,w,l);};
+            need(on->card.y>=8 && on->card.y+on->card.h<=on->height-7 && on->cardHeight()<=on->card.h+.01,"the whole question fits");
+            const Settings was=on->curve.settings();
+            SendMessageW(on->window,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(4,4));SendMessageW(on->window,WM_LBUTTONUP,0,MAKELPARAM(4,4));
+            on->activate(PowerItem);on->activate(SoundItem);SendMessageW(on->window,WM_CONTEXTMENU,WPARAM(on->window),-1);
+            tap(VK_RETURN,1<<30);tap('B');tap(VK_DELETE);press(AskYes,true);
+            need(on->answer<0 && !on->menu.count && on->curve.settings().is(was),"nothing else works meanwhile");
+            switch(way) {
+                case 0:tap(VK_ESCAPE);break;
+                case 1:press(AskNo);break;
+                case 2:tap(VK_TAB);need(on->askOn==AskNo,"Tab picks Cancel");tap(VK_RETURN);break;
+                case 3:press(AskYes);break;
+                case 4:tap(VK_RETURN);break;
+                case 5:SendMessageW(on->window,WM_RBUTTONDOWN,MK_RBUTTON,MAKELPARAM(4,4));break;
+                case 6:SendMessageW(on->window,WM_CLOSE,0,0);break;
+            }
+        });
+        for(way=0;way<7;++way) {
+            for(auto& d:pc.devices)d.ready=false;
+            pc.accepting=false;app.editor.open(nullptr);app.refresh();
+            tried=false;
+            const int adds=pc.adds;
+            app.welcome();
+            if(way<6)pump(app);
+            else { // The window goes, and the work it was asked about with it.
+                MSG m;
+                for(const double end=now()+8000;IsWindow(app.window) && now()<end;) {
+                    MsgWaitForMultipleObjects(0,nullptr,FALSE,50,QS_ALLINPUT);
+                    while(PeekMessageW(&m,nullptr,0,0,PM_REMOVE)){TranslateMessage(&m);DispatchMessageW(&m);}
+                }
+            }
+            const bool yes=way==3 || way==4;
+            need(tried && pc.adds==adds+yes && app.editor.linked==yes && !app.asking,"each answer does what it says");
+            RECT r;
+            if(way<6){GetWindowRect(app.window,&r);need(EqualRect(&r,&small_),"and the window goes back to its size");}
+        }
+        need(!IsWindow(app.window),"closing the window answers no, then closes");
+        KillTimer(nullptr,poke);
+        // The uninstaller asks in a window of its own.
+        static App lone;
+        on=&lone;
+        SetTimer(nullptr,0,100,[](HWND,UINT,UINT_PTR,DWORD){if(on->asking)SendMessageW(on->window,way++==7?WM_CLOSE:WM_KEYDOWN,VK_RETURN,0);});
+        bool said=true;
+        need(lone.alone(L"Remove it?\n\nYour saved sounds are kept.",L"Remove",said) && !said && !IsWindow(lone.window),"closing the uninstaller's question means no");
+        need(lone.alone(L"Remove it?\n\nYour saved sounds are kept.",L"Remove",said) && said,"and Enter means yes");
+        puts("PASS every way to answer a question, with nothing else working meanwhile");
     } else if(!wcscmp(words[1],L"stay")) {
         app.editor.choosePreset(3);app.refresh();
         MSG m;
@@ -366,7 +823,7 @@ int wmain(int count,wchar_t** words) {
     }
     if(IsWindow(app.window))SendMessageW(app.window,WM_CLOSE,0,0);
     // Only the files this run made, by name.
-    static const wchar_t* const made[]={L"eq-curves",L"eq-curves.lock",L"Outputs\\0000000A-0000-0000-0000-000000000000\\eq-session",
+    static const wchar_t* const made[]={L"eq-curves",L"eq-curves-shelves",L"eq-curves.lock",L"Outputs\\0000000A-0000-0000-0000-000000000000\\eq-session",
         L"Outputs\\0000000B-0000-0000-0000-000000000000\\eq-session",L"Outputs\\0000000C-0000-0000-0000-000000000000\\eq-session",L"Outputs\\Preview\\eq-session"};
     static const wchar_t* const folders[]={L"Outputs\\0000000A-0000-0000-0000-000000000000",L"Outputs\\0000000B-0000-0000-0000-000000000000",
         L"Outputs\\0000000C-0000-0000-0000-000000000000",L"Outputs\\Preview",L"Outputs"};
