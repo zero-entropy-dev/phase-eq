@@ -32,7 +32,7 @@ inline ULONGLONG fingerprint(const void* data,size_t size) {
     return hash;
 }
 
-enum class Health { Unknown, Idle, Running, Waiting, SwitchedOff, NotUsed, Lost };
+enum class Health { Unknown, Idle, Running, Waiting, SwitchedOff, NotUsed, Lost, Blocked };
 struct Device { wchar_t id[IdMax],name[TextMax]; };
 struct Devices { unsigned count=0; Device list[32]; };
 
@@ -55,7 +55,7 @@ struct System {
     virtual int restore()=0;                                      // 0 done, 1 declined, 2 failed.
     virtual bool removable()=0;
     virtual bool accepts()=0;                                     // Windows already loads unsigned effects.
-    virtual bool stale()=0;                                       // This app brought a newer engine.
+    virtual bool stale()=0;                                       // This app brought another engine or setup script.
 };
 
 struct Preset { const wchar_t* name; unsigned count; Band bands[10]; };
@@ -390,6 +390,7 @@ public:
         if(stuck){swprintf(out,TextMax,L"Phase doesn’t recognise the sound on %ls, so it left it alone.",device);return;}
         if(!id[0]){copy(out,L"No speakers or headphones are connected. You can still try things out.");return;}
         if(!linked){swprintf(out,TextMax,L"Phase isn’t set up on %ls yet, so this doesn’t change your sound.",device);return;}
+        if(blocked()){copy(out,L"A Windows setting that Phase needs is off. Click Fix.");return;}
         if(elsewhere[0]){swprintf(out,TextMax,L"You’re changing %ls, but Windows is playing through %ls.",device,elsewhere);return;}
         if(!enabled){copy(out,bypassed || curve.settings().shaped()?L"EQ is off. You’re hearing the original sound.":L"Drag a dot, or pull the line to add one.");return;}
         switch(health) {
@@ -401,9 +402,11 @@ public:
             default:swprintf(out,TextMax,L"Version %ls is saved, but Phase can’t tell if Windows is using it.",side);
         }
     }
+    // Windows will refuse the engine the next time its audio starts. Removing another EQ can do this.
+    bool blocked() const {return linked && health==Health::Blocked;}
     // True when something needs the person's attention, not just a progress note.
     bool worried() const {
-        return rejected || (linked && (elsewhere[0] || (enabled && (health==Health::Waiting || health==Health::SwitchedOff || health==Health::NotUsed))));
+        return rejected || (linked && (blocked() || elsewhere[0] || (enabled && (health==Health::Waiting || health==Health::SwitchedOff || health==Health::NotUsed))));
     }
 private:
     enum class Wrote { Yes, No, Conflict };
@@ -486,6 +489,7 @@ private:
     }
     Health look() {
         if(!pc->on(id))return Health::Lost;
+        if(!pc->accepts())return Health::Blocked;
         BYTE data[16+24*64];
         const unsigned size=pc->report(data,sizeof data);
         unsigned count=0,off=0,others=0,match=0;

@@ -69,6 +69,18 @@ try{
     Put "$root\Child APOs\$id" "$set,5" '{0EBD8605-17BB-4AE7-AD76-E86F99A425E9}'
     Put "$root\Child APOs\$id" "$set,7" $maker
     Put "$root\Audio" 'DisableProtectedAudioDG' 1 'DWord'
+    function Register-Apo{
+        foreach($c in '{EACD2258-FCAC-4FF4-B36D-419E924A6D79}','{EC1CC9CE-FAED-4822-828A-82A81A6F018F}'){
+            Put "$root\Classes\CLSID\$c" '' 'EqualizerAPO'
+            Put "$root\Classes\AudioEngine\AudioProcessingObjects\$c" 'FriendlyName' 'EqualizerAPO'
+        }
+    }
+    function Unregister-Apo{
+        foreach($c in '{EACD2258-FCAC-4FF4-B36D-419E924A6D79}','{EC1CC9CE-FAED-4822-828A-82A81A6F018F}'){
+            Clear-Keys "$root\Classes\CLSID\$c";Clear-Keys "$root\Classes\AudioEngine\AudioProcessingObjects\$c"
+        }
+    }
+    Register-Apo
     Put "$root\Classes\CLSID" 'keep' 'me'
     Put "$root\Classes\AudioEngine\AudioProcessingObjects" 'keep' 'me'
     # Another output must never change.
@@ -190,6 +202,54 @@ try{
         $k=$hkcu.OpenSubKey($Path,$true)
         try{$k.DeleteValue($Name,$false)}finally{$k.Dispose()}
     }
+    # Equalizer APO is uninstalled while Phase stays. Its uninstaller takes its records,
+    # its registration and the Windows setting, but can't see an output Phase holds.
+    function Remove-ApoFirst([string]$What,$Stream,$Middle,$Last){
+        $before=@{}
+        foreach($n in 5,6,7){$before[$n]=Value $fx "$set,$n"}
+        $k=$hkcu.OpenSubKey("$root\Child APOs\$id")
+        $child=@{}
+        try{foreach($n in $k.GetValueNames()){$child[$n]=$k.GetValue($n)}}finally{$k.Dispose()}
+        foreach($case in @('plain','allowed again','engine in use')+@(if($Stream){'earliest record','driver update'})){
+            $null=Run Attach
+            $want=$Stream;$note='NOTE Equalizer APO is no longer on this PC.*PASS'
+            # The earliest records don't say what the maker had there, so the slot is emptied.
+            if($case -eq 'earliest record'){Set-OldRecord 2;$want=$null}
+            Clear-Keys "$root\Child APOs\$id";Unregister-Apo;Drop "$root\Audio" 'DisableProtectedAudioDG'
+            if($case -eq 'allowed again'){
+                # What the app does once the person agrees. Undo takes the setting away again.
+                $null=Run Setup @{AllowUnsigned=$true}
+                if((Value "$root\Audio" 'DisableProtectedAudioDG') -ne 1){throw "${What}: the Windows setting did not come back"}
+            }elseif($case -eq 'driver update'){
+                # A new driver takes the slot back. Setting up again must not revive the missing effects.
+                Put $fx "$set,5" $Stream
+                $null=Run Setup @{AllowUnsigned=$true};$note='PASS'
+                if((Value $fx "$set,5") -ne $phase -or (Value $fx "$set,7") -ne $Last){throw "${What}: setup after a driver update went wrong"}
+            }elseif($case -eq 'engine in use'){
+                $hold=[IO.File]::Open("$temp\engine\PhaseAudio.dll",'Open','Read','Read')
+                try{Refuses '*still holds the engine file*' {Run Undo}}finally{$hold.Dispose()}
+            }
+            $said="$(& "$temp\engine\Attach.ps1" -Stage Undo -TestRoot $root -TestFolder $temp)"
+            $now=@(5,6,7 | ForEach-Object {Value $fx "$set,$_"}) -join '|'
+            if($now -ne (@($want,$Middle,$Last) -join '|')){throw "$What, ${case}: wrong effects after both left: $now"}
+            if($said -notmatch $note -or $said -match 'newer settings'){throw "$What, ${case}: $said"}
+            if($null -ne (Value "$root\Audio" 'DisableProtectedAudioDG')){throw "$What, ${case}: the Windows setting stayed"}
+            foreach($n in 5,6,7){if($null -eq $before[$n]){Drop $fx "$set,$n"}else{Put $fx "$set,$n" $before[$n]}}
+            foreach($n in $child.Keys){Put "$root\Child APOs\$id" $n $child[$n]}
+            Register-Apo;Put "$root\Audio" 'DisableProtectedAudioDG' 1 'DWord'
+            Same "$What, $case"
+        }
+    }
+    $first='{0EBD8605-17BB-4AE7-AD76-E86F99A425E9}'
+    # Only an effect that still exists goes back.
+    Remove-ApoFirst 'Maker effect gone' $null (Value $fx "$set,6") $maker
+    Put $fx "$first,100" 'SWD\DRIVERENUM\TEST'
+    $original=@(Dump)
+    Remove-ApoFirst 'Speakers' $first (Value $fx "$set,6") $maker
+    Drop $fx "$first,100"
+    $original=@(Dump)
+    'PASS removing Equalizer APO first leaves the maker effects, not missing ones'
+
     # More outputs: headphones without Equalizer APO, an unplugged speaker with it,
     # a hands-free half and one with its enhancements off.
     $apo='{EACD2258-FCAC-4FF4-B36D-419E924A6D79}'
@@ -320,6 +380,7 @@ try{
     if("$(Run Undo)" -notmatch 'NOTE newer settings.*AAAAAAAA.*PASS' -or (Value $fx "$set,7") -notlike '{AAAAAAAA*'){throw 'Overwrote a newer headphone effect'}
     Put $fx "$set,7" $apoLast
     Same 'Headphones undo after another tool'
+    Remove-ApoFirst 'Headphones' $null '{13AB3EBD-137E-4903-9D89-60BE8277FD17}' $null
     Put $fx "$set,6" $middle
     'PASS an empty last slot is emptied for Phase, then Equalizer APO is restored'
 
@@ -342,6 +403,7 @@ try{
         Refuses 'Injected*' {Run Attach @{FailAt=$step;NoRollback=$true}}
         $null=Run Undo;Same "Chip headphones crash after $step"
     }
+    Remove-ApoFirst 'Chip headphones' $null $chip $maker
     Unsafe '*not in both expected slots*' $fx "$set,7" $apoLast
     Unsafe '*did not record*' "$root\Child APOs\$id" "$set,6" '!KEY'
     Drop $fx "$chip,100"
@@ -352,7 +414,7 @@ try{
     $modes='{d3993a3f-99c2-4402-b5ec-a92a0367664b},5'
     $default='{C18E2F7E-933D-4965-B7D1-1EEF228D2AF3}'
     $dolby='{0EBD8605-17BB-4AE7-AD76-E86F99A425E9}'
-    Clear-Keys "$root\Child APOs"
+    Clear-Keys "$root\Child APOs";Unregister-Apo
     Drop "$root\Render\{99999999-2222-3333-4444-555555555555}\FxProperties" "$set,5"
     Put $fx "$set,7" $maker
     function Rehearse([string]$What,[string[]]$Steps,[string]$ModesAfter){

@@ -111,7 +111,8 @@ struct Job {
     Devices found;
     wchar_t why[TextMax];
     bool ok,ready,playing;
-    bool allow,update; // Needs the Windows setting changed. Already set up, with an older engine.
+    bool allow,update; // Needs the Windows setting changed. Already set up.
+    bool fix;          // Already set up and up to date. Only that setting is off.
     int code;
 };
 bool askPerson(App& app,const wchar_t* text,const wchar_t* yes);
@@ -161,6 +162,7 @@ struct App {
     const wchar_t* powerText() const {
         if(editor.rejected)return L"Reconnecting";
         if(!editor.linked)return editor.id[0] && !editor.stuck?L"Set up":L"Preview";
+        if(editor.blocked())return L"Fix";
         return editor.enabled?L"EQ on":editor.canToggle()?L"EQ off":L"EQ flat";
     }
     void arrange() {
@@ -187,8 +189,9 @@ struct App {
         put(SideA,{sidesX,12,sideW,28},L"Version A",editor.isB?L"":L"Playing",L"Hear version A (Ctrl+1)",!locked);
         put(SideB,{sidesX+sideW,12,sideW,28},L"Version B",editor.isB?L"Playing":L"",
             editor.hasOther?L"Hear version B (Ctrl+2)":L"Make a second version to compare. It starts as a copy of A (Ctrl+2)",!locked);
-        const bool setUp=!editor.linked && !editor.rejected && !editor.stuck && editor.id[0];
-        put(PowerItem,{powerX,10,powerW,32},editor.linked?L"EQ":powerText(),editor.linked?(editor.enabled?L"On":L"Off"):L"",
+        const bool fix=editor.blocked(),setUp=fix || (!editor.linked && !editor.rejected && !editor.stuck && editor.id[0]);
+        put(PowerItem,{powerX,10,powerW,32},editor.linked && !fix?L"EQ":powerText(),editor.linked && !fix?(editor.enabled?L"On":L"Off"):L"",
+            fix?L"Windows won’t load Phase while this setting is off.\nRemoving another EQ can turn it off. Click to turn it back on.":
             setUp?L"Phase isn’t on this device yet. Click to set it up.":!editor.linked?L"This is a preview. It doesn’t change your sound.":
             editor.enabled?L"Click to hear the original sound (B)":editor.canToggle()?L"Click to turn EQ back on (B)":L"Nothing to turn off yet. Everything is at zero.",
             !locked && (setUp || editor.canToggle()));
@@ -290,10 +293,10 @@ struct App {
             }
         }
         if(Item* i=item(PowerItem)) {
-            const bool offer=!editor.linked && i->enabled;
+            const bool fix=editor.blocked(),offer=(!editor.linked || fix) && i->enabled;
             const UINT32 over=state(*i,editor.enabled || offer?paint_.select:paint_.panel);
             const UINT32 colour=over?over:editor.enabled || offer?paint_.onSelect:editor.canToggle()?paint_.off:paint_.soft;
-            say(editor.linked?L"\uE7E8":offer?L"\uE710":L"\uE7B3",icons,{i->at.x+9,i->at.y,18,i->at.h},colour);
+            say(fix?L"\uE7BA":editor.linked?L"\uE7E8":offer?L"\uE710":L"\uE7B3",icons,{i->at.x+9,i->at.y,18,i->at.h},colour);
             say(powerText(),plain,{i->at.x+32,i->at.y,i->at.w-34,i->at.h},colour);
         }
 
@@ -504,7 +507,7 @@ struct App {
             case SoundItem:menuFor(SoundItem);break;
             case SideA:case SideB:finishBox(true);editor.compare(id==SideB);pulse();access(SideA);access(SideB);refresh();break;
             case PowerItem:
-                if(editor.linked){editor.toggle();access(PowerItem);refresh();}
+                if(editor.linked && !editor.blocked()){editor.toggle();access(PowerItem);refresh();}
                 else {Device d;copy(d.id,editor.id);copy(d.name,editor.device);start(Job::SetUp,&d);}
                 break;
             case PitchField:case LoudField:case SharpField:case VolumeField:openBox(id);break;
@@ -840,7 +843,7 @@ struct App {
     }
     // The installer opens the window this way. Offer the one step that still needs the person.
     void welcome() {
-        if(!editor.id[0] || (editor.linked && !pc->stale()))return;
+        if(!editor.id[0] || (editor.linked && !pc->stale() && pc->accepts()))return;
         Device d;
         copy(d.id,editor.id);copy(d.name,editor.device);
         start(Job::SetUp,&d);
@@ -857,9 +860,10 @@ struct App {
             case Job::SetUp:
                 j.update=pc.on(j.device.id);
                 j.allow=!pc.accepts();
+                j.fix=j.update && j.allow && !pc.stale();
                 if((!j.update && pc.refusal(j.device.id,j.why)) || !SendMessageW(window,WM_JOBASK,0,LPARAM(&j)))break;
                 j.ok=pc.add(j.device.id,j.allow);
-                if(j.update)j.code=pc.stale();
+                if(j.update)j.code=pc.stale() || !pc.accepts();
                 // Trust where Windows says Phase is, not what the setup reported.
                 j.ready=pc.on(j.device.id);
                 // Windows audio has just restarted. Bluetooth can need a few seconds.
@@ -877,17 +881,19 @@ struct App {
     }
     bool confirmSetUp(const Job& j) {
         wchar_t text[1200];
-        if(j.update)copy(text,L"Update Phase’s sound engine?\n\nSound will stop for a moment and Windows will ask for permission. Your sounds are kept.");
+        if(j.fix)copy(text,L"Let Windows load Phase again?\n\nA Windows setting that Phase needs is off. Removing another EQ can do that. "
+            L"Sound will stop for a moment and Windows will ask for permission. Your sounds are kept.");
+        else if(j.update)copy(text,L"Update Phase’s sound engine?\n\nSound will stop for a moment and Windows will ask for permission. Your sounds are kept.");
         else swprintf(text,1200,L"Set up Phase on %ls and your other devices?\n\nSound will stop for a moment and Windows will ask for permission. "
             L"This is needed once. After that, switching is one click.",j.device.name);
         if(j.allow)wcscat(text,L"\n\nThis also changes a Windows safety setting. Windows normally blocks sound effects without a paid certificate, "
             L"and Phase EQ is free, so it doesn’t have one. Windows will then allow them from any app on this PC, not only Phase.\n\n"
             L"Removing Phase changes the setting back, unless another app needs it.");
-        if(!ask(*this,text,j.allow?(j.update?L"Allow and update":L"Allow and set up"):j.update?L"Update":L"Set up"))return false;
+        if(!ask(*this,text,j.fix?L"Allow":j.allow?(j.update?L"Allow and update":L"Allow and set up"):j.update?L"Update":L"Set up"))return false;
         editor.saveDraft();
         KillTimer(window,ApplyTimer);
         locked=true;
-        editor.say(j.update?L"Updating the sound engine…":L"Setting up your devices…");
+        editor.say(j.fix?L"Turning the Windows setting back on…":j.update?L"Updating the sound engine…":L"Setting up your devices…");
         refresh();
         return true;
     }
@@ -915,7 +921,8 @@ struct App {
                 else if(!went || (!j.ok && (j.update || !j.ready)))copy(text,L"Nothing changed.");
                 else if(j.update) {
                     editor.show(j.device.id);
-                    copy(text,j.code?L"Couldn’t update the sound engine.":L"The sound engine is up to date.");
+                    if(j.fix)copy(text,j.code?L"Couldn’t turn the Windows setting back on.":L"Fixed. Windows can load Phase again.");
+                    else copy(text,j.code?L"Couldn’t update the sound engine.":L"The sound engine is up to date.");
                 }
                 else if(!j.ready)swprintf(text,TextMax,L"Setup failed. %ls is unchanged.",j.device.name);
                 else if(!editor.show(j.device.id))swprintf(text,TextMax,L"%ls is set up. It will show here once it reconnects.",j.device.name);

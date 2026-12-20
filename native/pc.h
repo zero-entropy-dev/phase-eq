@@ -187,7 +187,11 @@ public:
         return RegGetValueW(HKEY_LOCAL_MACHINE,L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Audio",L"DisableProtectedAudioDG",
             RRF_RT_REG_DWORD,nullptr,&value,&size)==ERROR_SUCCESS && value==1;
     }
-    bool stale() override {wchar_t path[MAX_PATH];return engine(path) && !sameFile(path,part(EngineResource));}
+    // The script beside the engine does the removing, so a fix there must arrive too.
+    bool stale() override {
+        wchar_t path[MAX_PATH],beside[MAX_PATH+16];
+        return engine(path) && (!sameFile(path,part(EngineResource)) || !script(beside,false) || !sameFile(beside,part(ScriptResource)));
+    }
     // Ask before anyone sees a permission prompt. This only reads.
     bool refusal(const wchar_t* id,wchar_t (&why)[TextMax]) override {
         wchar_t path[MAX_PATH+16],command[4096],extra[2*MAX_PATH+64]=L"";

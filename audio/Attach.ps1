@@ -227,11 +227,28 @@ function Test-Calls([string]$Id){
     $p="$render\$Id\Properties"
     "$(Read-Value $p '{b3f8fa53-0004-438e-9003-51a46e139bfc},39') $(Read-Value $p '{b3f8fa53-0004-438e-9003-51a46e139bfc},2')" -match '\{0000111E-|BTHHFENUM'
 }
+function Test-Apo{(Test-Key "$classes\AudioEngine\AudioProcessingObjects\$apoStream") -and (Test-Key "$classes\CLSID\$apoStream")}
+function Get-Original([string]$Fx,$Output,$Slot){
+    # What an undo puts in a slot. Equalizer APO may have been removed since Phase took
+    # its place. Its effects are then gone, and naming them could silence the maker's.
+    if($Slot.Before -notin $apoStream,$apoLast -or (Test-Apo)){return $Slot.Before}
+    # The maker's last effect has been back since Phase arrived.
+    if($Slot.Before -eq $apoLast){return $Slot.After}
+    # Its first one was recorded, except by the earliest records. Never guess.
+    $maker=if($Output.PSObject.Properties['Skipped']){[string]$Output.Skipped}
+    if($maker -match "^$guid$" -and ((Test-Key "$classes\AudioEngine\AudioProcessingObjects\$maker") -or
+        (Read-Key $Fx {param($k) $k.GetValueNames() -contains "$maker,100"}))){return $maker}
+}
+function Restore-Slots($Output){
+    $fx="$render\$($Output.Endpoint)\FxProperties"
+    foreach($s in @(Get-Held $fx $Output.Slots)){
+        Put-Slot $fx ([pscustomobject]@{Name=$s.Name;Before=(Get-Original $fx $Output $s)}) 'Before'
+    }
+}
 function Remove-Output($Set,$Output){
     # Give one output back its own effects. The others keep playing. Not $Record:
     # names ignore case, and that would hide the path of the record.
-    $fx="$render\$($Output.Endpoint)\FxProperties"
-    foreach($s in @(Get-Held $fx $Output.Slots)){Put-Slot $fx $s 'Before'}
+    Restore-Slots $Output
     if(Test-PhaseSlot $Output.Endpoint){throw 'Phase is still in an effect slot'}
     Remove-PhaseKeys $Output.Endpoint
     $Set.Outputs=@($Set.Outputs | Where-Object {$_.Endpoint -ne $Output.Endpoint})
@@ -241,6 +258,14 @@ function Show-Changes($Was){
     # Nothing of Phase is left there. Report newer changes, never revert them.
     if(!(Test-Key "$render\$($Was.Endpoint)\FxProperties")){"NOTE Windows no longer has $($Was.Output)";return}
     $diff=@(Compare-Object @($Was.Snapshot) @(Get-Snapshot $Was.Endpoint))
+    if(!(Test-Apo)){
+        # Expected when Equalizer APO has gone. Anything else in those slots is news.
+        $fx="$render\$($Was.Endpoint)\FxProperties"
+        $own=@($Was.Slots | Where-Object {$_.Before -in $apoStream,$apoLast -and
+            "$(Read-Value $fx $_.Name)" -eq "$(Get-Original $fx $Was $_)"} | ForEach-Object {$_.Name})
+        if($own){"NOTE Equalizer APO is no longer on this PC, so $($Was.Output) has the maker's own effects."}
+        $diff=@($diff | Where-Object {($_.InputObject -split '\|')[0] -notin $own})
+    }
     if($diff){
         "NOTE newer settings by Windows or another tool were kept:"
         $diff | ForEach-Object {"  $($_.SideIndicator) $($_.InputObject)"}
@@ -361,10 +386,7 @@ function Reset-Unsigned($Set){
 function Undo-Attach{
     $r=Read-Record
     # Sound first, on every output. Stop using Phase before anything it needs goes away.
-    foreach($o in $r.Outputs){
-        $fx="$render\$($o.Endpoint)\FxProperties"
-        foreach($s in @(Get-Held $fx $o.Slots)){Put-Slot $fx $s 'Before'}
-    }
+    foreach($o in $r.Outputs){Restore-Slots $o}
     foreach($o in $r.Outputs){if(Test-PhaseSlot $o.Endpoint){throw 'Phase is still in an effect slot. Nothing was removed.'}}
     $kept=@(Reset-Unsigned $r)
     if($RestartAudio){Restart-Audio}

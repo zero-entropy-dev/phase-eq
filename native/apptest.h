@@ -205,7 +205,23 @@ static void drive(App& app,Pretend& pc) {
     need(!pc.old && app.editor.linked && pc.plays==plays && wcsstr(status(),L"up to date"),"an engine update changes nothing else");
     pc.old=true;pc.addFails=true;app.welcome();pump(app);need(wcsstr(status(),L"Couldn’t update") && app.editor.linked,"a failed update is admitted");
     pc.old=pc.addFails=false;
-    puts("PASS first run, the Windows setting, and engine updates");
+    // Another EQ's uninstaller turns the Windows setting off behind Phase.
+    const auto look=[&]{pc.clock+=1000;send(WM_TIMER,WatchTimer);app.editor.say(L"");app.refresh();};
+    look();need(wcscmp(app.powerText(),L"Fix") && !app.editor.worried(),"nothing to fix yet");
+    pc.accepting=false;look();
+    const bool wasOn=app.editor.enabled;
+    need(app.editor.linked && app.editor.worried() && !wcscmp(app.powerText(),L"Fix") && wcsstr(status(),L"Windows setting that Phase needs is off"),"a missing Windows setting is noticed");
+    questions=0;answer=false;const int before2=pc.adds;click(PowerItem);pump(app);
+    need(questions==1 && wcsstr(asked,L"Let Windows load Phase again") && wcsstr(asked,L"any app on this PC") && !wcscmp(pressed,L"Allow"),"Fix explains itself");
+    need(pc.adds==before2 && !pc.accepting && app.editor.enabled==wasOn,"and no changes nothing");
+    answer=true;pc.addFails=true;click(PowerItem);pump(app);need(wcsstr(status(),L"Couldn’t turn the Windows setting") && !pc.accepting,"a failed fix is admitted");
+    look();need(!wcscmp(app.powerText(),L"Fix"),"and still offered");
+    pc.addFails=false;const int same=pc.plays;click(PowerItem);pump(app);
+    need(pc.accepting && wcsstr(status(),L"Fixed.") && app.editor.linked && pc.plays==same && app.editor.enabled==wasOn,"Fix keeps the device and its sound");
+    look();need(wcscmp(app.powerText(),L"Fix") && !app.editor.worried(),"and then goes away");
+    pc.accepting=false;pc.old=true;app.welcome();pump(app);
+    need(wcsstr(asked,L"Update Phase") && wcsstr(asked,L"safety setting") && pc.accepting && !pc.old,"an update can bring the setting back too");
+    puts("PASS first run, the Windows setting, engine updates and Fix");
     for(auto& d:pc.devices)d.ready=true;
     pc.now=0;pc.clock+=1000;send(WM_TIMER,WatchTimer);send(WM_TIMER,WatchTimer);
     puts("PASS one-click switching, setup, refusal, declining and removal");
@@ -242,7 +258,8 @@ static void pictures(App& app,Pretend& pc,const wchar_t* folder) {
     paint_.second=paint_.select=paint_.hot=0x1AEBFF;paint_.onSelect=0;paint_.line=paint_.rail=0x3FF23F;
     picture(app,folder,L"10-contrast",804,521,1);paint_=Palette();
     picture(app,folder,L"11-large-200",1160,700,2);
-    puts("PASS eleven pictures, with no overlaps at any size");
+    pc.accepting=false;look();picture(app,folder,L"12-fix",804,521,1);picture(app,folder,L"13-fix-smallest",MinWidth,MinHeight,1);pc.accepting=true;look();
+    puts("PASS thirteen pictures, with no overlaps at any size");
 }
 
 static int compare(const void* a,const void* b){const double d=*(const double*)a-*(const double*)b;return (d>0)-(d<0);}
@@ -313,8 +330,10 @@ int wmain(int count,wchar_t** words) {
         app.ask=askPerson;
         SetTimer(nullptr,0,3000,[](HWND,UINT,UINT_PTR,DWORD){if(HWND box=FindWindowW(L"#32770",L"Phase EQ"))PostMessageW(box,WM_CLOSE,0,0);});
         puts("ready");fflush(stdout);
+        const double began=now();
         app.welcome();pump(app);
         wchar_t said[TextMax];app.editor.status(said);
+        if(pc.adds || wcscmp(said,L"Nothing changed."))printf("After %.0f ms it was answered %s, and the window says: %ls\n",now()-began,pc.adds?"yes":"no",said);
         need(!pc.adds && !wcscmp(said,L"Nothing changed."),"closing the real question changes nothing");
         puts("PASS the real question opens, and closing it changes nothing");
     } else if(!wcscmp(words[1],L"stay")) {

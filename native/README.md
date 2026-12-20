@@ -20,18 +20,19 @@ It shares saved sounds with the C# editor. Use one of them at a time: each refus
 
 ## The installer
 
-After the checks pass, `./native/Package.ps1` makes `bin/installer/PhaseEQ-arm64.msi`. Add `-X64` for the other one. Each is about 0.2 MB, works offline and needs nothing else. Building one installs nothing. **It has only been tested without installing. Don’t give it to anyone yet.**
+After the checks pass, `./native/Package.ps1` makes `bin/installer/PhaseEQ-arm64.msi`. Add `-X64` for the other one. Each is about 0.2 MB, works offline and needs nothing else. Building one installs nothing. **Installing, setup and removal pass on clean GitHub machines of both kinds, but those have no real sound device. Don’t give it to anyone yet.**
 
 1. The app installs for one person, without asking for an administrator. Then it opens.
 2. The app offers to set up the engine. It says what will change, and Windows asks for permission once.
 3. The engine has no paid certificate. If Windows still blocks such effects, the app explains that setting and asks before changing it for the whole PC. Saying no changes nothing.
 4. A later version offers to update the engine the same way. Saved sounds stay.
+5. Removing another EQ can turn that Windows setting off again. The EQ button then says **Fix**, and asks before turning it back on.
 
 Uninstalling puts the original sound and the Windows setting back first, then removes the app. The setting stays if it was already on or another app needs it. If the sound can’t be put back, or you say no, the app stays so you can try again. Saved sounds stay in `%LOCALAPPDATA%\Phase`. If setup fails, its log is in `%ProgramFiles%\Phase EQ Setup`.
 
 The engine and [its setup script](../audio/Attach.ps1) travel inside the program. The step Windows asks about copies them to a folder only administrators can change and runs them from there.
 
-[TestInstall.ps1](TestInstall.ps1) does all of this for real on a made-up output. It only runs on GitHub’s throwaway machines, through [this workflow](../.github/workflows/installer.yml).
+[TestInstall.ps1](TestInstall.ps1) does all of this for real on a made-up output. It only runs on GitHub’s throwaway machines, through [this workflow](../.github/workflows/installer.yml). Windows forgets the made-up output when its audio restarts, so the test checks the output’s settings before a restart. It can’t show that sound is processed.
 
 ## The code
 

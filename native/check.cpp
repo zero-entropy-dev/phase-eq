@@ -251,6 +251,8 @@ static void editing() {
     pc.devices[0].state=2;settle(e,pc);e.status(text);check(wcsstr(text,L"enhancements are off"),"the Windows switch is noticed");
     pc.devices[0].state=0;settle(e,pc);e.status(text);check(wcsstr(text,L"without Phase"),"sound without the engine is noticed");
     pc.music=false;settle(e,pc);check(e.health==Health::Idle,"silence is not an alarm");pc.music=true;pc.devices[0].state=1;
+    pc.accepting=false;settle(e,pc);e.status(text);check(e.blocked() && e.worried() && wcsstr(text,L"Click Fix"),"a missing Windows setting is noticed");
+    pc.accepting=true;settle(e,pc);check(!e.blocked() && e.health==Health::Running,"and forgotten once it is back");
 
     e.removeDot(5);e.status(text);
     check(e.curve.count==9 && e.canUndoNotice && !wcscmp(text,L"Removed the 1,000 Hz dot.") && e.undo(false) && e.curve.settings().is(six),"remove says so and undoes");

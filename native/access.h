@@ -50,7 +50,7 @@ struct Node final: IRawElementProviderSimple, IRawElementProviderFragment, IRawE
     }
     HRESULT STDMETHODCALLTYPE GetPatternProvider(PATTERNID pattern,IUnknown** out) override {
         *out=nullptr;
-        const bool side=id==SideA || id==SideB,power=id==PowerItem && app.editor.linked;
+        const bool side=id==SideA || id==SideB,power=id==PowerItem && app.editor.linked && !app.editor.blocked();
         const bool has=pattern==UIA_InvokePatternId?id==DeviceItem || id==SoundItem || id==UndoItem || (id==PowerItem && !power):
             pattern==UIA_TogglePatternId?side || power:
             pattern==UIA_ValuePatternId?field() || id==DeviceItem || id==SoundItem || id==GraphItem:
@@ -265,7 +265,7 @@ void App::access(int id,bool focusMoved) {
         VariantInit(&was);VariantInit(&now);
         PROPERTYID property=UIA_ValueValuePropertyId;
         if(id>=Dot){property=UIA_RangeValueValuePropertyId;now.vt=VT_R8;now.dblVal=curve.bands[id-Dot].db;}
-        else if(id==SideA || id==SideB || (id==PowerItem && editor.linked)) {
+        else if(id==SideA || id==SideB || (id==PowerItem && editor.linked && !editor.blocked())) {
             ToggleState s;
             n->get_ToggleState(&s);
             property=UIA_ToggleToggleStatePropertyId;now.vt=VT_I4;now.lVal=s;
