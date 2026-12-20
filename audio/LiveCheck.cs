@@ -101,11 +101,11 @@ public partial class MainWindow
             Fails<InvalidDataException>(()=>Make().Read(),"an unknown curve");
             expect(0,-6,false);
             Bind(0).Apply(null);expect(0,0,true);
-            // An automatic curve left by an older version moves to the present volume.
+            // An automatic curve left by an older version gets its whole boost back.
             var left=NativeProfile.Encode(new([new Bell(1000,6,1)],-6.3));
             Success(LabWrite(0,left,left.Length));Success(LabNotify(0));
             output=Make();link=output;
-            StartEditor(curves,output.Read(),false);Success(LabNotify(0));expect(0,3,true);
+            StartEditor(curves,output.Read(),false);Success(LabNotify(0));expect(0,6,true);
             Check(Curve.Preamp==null && !output.Outdated,"an older automatic volume");
             output.Apply(null);Success(LabNotify(0));expect(0,0,true);
             // The same panel actions the listener uses, then an unplugged output.

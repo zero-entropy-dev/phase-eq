@@ -17,7 +17,7 @@ using namespace phase;
 namespace {
 constexpr int MinWidth=480,MinHeight=340;
 enum { None, DeviceItem, SoundItem, SideA, SideB, PowerItem, GraphItem, PitchField, LoudField, SharpField, VolumeField, UndoItem, StatusItem, NameField, Dot=100 };
-enum { CmdRemove=1, CmdResetDb, CmdResetQ, CmdAdd, CmdUndo, CmdRedo, CmdClear, CmdCopy, CmdSave, CmdSaveAs, CmdAuto, CmdRestore,
+enum { CmdRemove=1, CmdResetDb, CmdResetQ, CmdAdd, CmdUndo, CmdRedo, CmdClear, CmdCopy, CmdSave, CmdSaveAs, CmdLevel, CmdRestore,
     CmdPreset=100, CmdSaved=200, CmdDelete=500, CmdDevice=800 };
 enum { WM_ACTIVATEITEM=WM_APP+1, WM_JOBDONE, WM_JOBASK, WM_JOBSAY, WM_SETITEM };
 enum { ApplyTimer=1, WatchTimer, PulseTimer, NoticeTimer };
@@ -203,23 +203,21 @@ struct App {
         const double y=h-39,fh=28;
         double x=right;
         const bool narrow=w<640;
-        const double level=editor.volume();
-        decibelText(level,a);
+        decibelText(editor.volume(),a);
         swprintf(text,TextMax,narrow?L"Vol %ls":L"Volume %ls",a);
         double fw=narrow?92:118;
         x-=fw;
-        put(VolumeField,{x,y,fw,fh},L"Overall volume",a,!curve.manual?
-            L"Overall volume (preamp). Set automatically so boosts don’t distort.\nClick to type, or scroll to change it.":
-            level>editor.automatic()?L"Overall volume (preamp). Louder than automatic, so it may distort.\nRight-click to make it automatic again.":
-            L"Overall volume (preamp). Set by you.\nRight-click to make it automatic again.",!locked);
+        put(VolumeField,{x,y,fw,fh},L"Overall volume",a,editor.volume()==0?
+            L"Overall volume (preamp). Phase softens peaks that would distort.\nClick to type, or scroll to change it.":
+            L"Overall volume (preamp). Phase softens peaks that would distort.\nRight-click to set it back to 0.",!locked);
         if(curve.selected>=0) {
             const Band b=curve.bands[curve.selected];
             swprintf(a,32,L"Q %.2f",b.q);
-            fw=58;x-=fw;put(SharpField,{x,y,fw,fh},L"Sharpness",a,L"Sharpness (Q). Higher changes a narrower slice of the sound.\nClick to type, or scroll over the dot.",!locked);
+            fw=58;x-=fw;put(SharpField,{x,y,fw,fh},L"Sharpness",a,L"Sharpness (Q). Higher changes a narrower slice of the sound.\nClick to type, scroll over the dot, or press Alt+Up or Alt+Down.",!locked);
             decibelText(b.db,a);
-            fw=68;x-=fw;put(LoudField,{x,y,fw,fh},L"Loudness",a,L"Loudness (gain). Above 0 is louder, below 0 is quieter.\nClick to type, or drag the dot up or down.",!locked);
+            fw=68;x-=fw;put(LoudField,{x,y,fw,fh},L"Loudness",a,L"Loudness (gain). Above 0 is louder, below 0 is quieter.\nClick to type, drag the dot, or press Up or Down.",!locked);
             Editor::hertz(b.hz,pitch);
-            fw=76;x-=fw;put(PitchField,{x,y,fw,fh},L"Pitch",pitch,L"Pitch (frequency). Low is bass, high is treble.\nClick to type, or hold Alt and drag the dot sideways.",!locked);
+            fw=76;x-=fw;put(PitchField,{x,y,fw,fh},L"Pitch",pitch,L"Pitch (frequency). Low is bass, high is treble.\nClick to type, or hold Alt and drag the dot or press Left or Right.",!locked);
         }
         editor.status(text);
         double space=x-18-12;
@@ -381,8 +379,8 @@ struct App {
             const bool hot=hover==id && i->enabled && editing!=id;
             if(hot || editing==id){block(i->at,5,editing==id?paint_.base:paint_.hot);ring(i->at,5,editing==id?paint_.accent:paint_.rail);}
             if(editing==id)continue;
-            const UINT32 colour=hot && paint_.contrast?paint_.onSelect:id!=VolumeField?paint_.ink:!curve.manual?paint_.soft:
-                curve.preamp>editor.automatic()?paint_.off:paint_.second;
+            const UINT32 colour=hot && paint_.contrast?paint_.onSelect:id!=VolumeField?paint_.ink:
+                editor.volume()==0?paint_.soft:paint_.second;
             if(id==VolumeField){swprintf(text,TextMax,width<640?L"Vol %ls":L"Volume %ls",i->value);say(text,middle,i->at,colour);}
             else say(i->value,middle,i->at,colour);
         }
@@ -492,7 +490,7 @@ struct App {
     }
     void pick(int dot) {
         if(dot<0 || dot>=int(curve.count))return;
-        curve.selected=dot;pulse();
+        curve.selected=dot;editor.stepsEnded();pulse();
         access(Dot+dot,true);refresh();
     }
 
@@ -544,7 +542,7 @@ struct App {
             case CmdCopy:copyText();break;
             case CmdSave:if(!editor.save())openBox(NameField);break;
             case CmdSaveAs:openBox(NameField);break;
-            case CmdAuto:curve.volume(curve.manual?false:true,editor.automatic());break;
+            case CmdLevel:curve.volume(0);break;
             case CmdRestore:
                 if(ask(*this,L"Remove Phase from all your devices and put the original sound back?\n\n"
                     L"Sound will stop for a moment and Windows will ask for permission. Your saved sounds are kept.",L"Remove"))start(Job::Restore);
@@ -554,10 +552,11 @@ struct App {
         access(SoundItem);
     }
     // Equalizer APO's text format. Widely understood, so it doubles as a backup.
+    // Programs that read it have no limiter, so boosts still need room there.
     void copyText() {
         wchar_t text[2048];
         const Settings s=curve.settings();
-        int n=swprintf(text,2048,L"Preamp: %.1f dB\r\n",gain(s));
+        int n=swprintf(text,2048,L"Preamp: %.1f dB\r\n",s.manual?s.preamp:room(s));
         for(unsigned i=0;i<s.count;++i)n+=swprintf(text+n,size_t(2048-n),L"Filter: ON PK Fc %.2f Hz Gain %.2f dB Q %.3f\r\n",s.bands[i].hz,s.bands[i].db,s.bands[i].q);
         bool ok=OpenClipboard(window);
         if(ok) {
@@ -606,7 +605,7 @@ struct App {
             add(m,CmdCopy,L"Copy as text\tCtrl+C");
             if(shelf.count)AppendMenuW(m,MF_POPUP,UINT_PTR(gone),L"Delete");else DestroyMenu(gone);
         } else if(id==VolumeField) {
-            add(m,CmdAuto,L"Automatic",true,!curve.manual);
+            add(m,CmdLevel,L"Set back to 0",editor.volume()!=0);
         } else {
             if(menuDot>=0) {
                 const Band b=curve.bands[menuDot];
@@ -736,7 +735,7 @@ struct App {
         const bool number=parse(text,v);
         if(id==VolumeField) {
             if(!number || !(v>=-24 && v<=6)){editor.say(L"Volume goes from −24 to +6 dB.");return false;}
-            curve.volume(true,v);
+            curve.volume(v);
         } else {
             if(curve.selected<0)return false;
             Band b=curve.bands[curve.selected];
@@ -776,7 +775,7 @@ struct App {
     }
     // Scrolling over a value, or the arrow keys on it.
     void adjust(int id,int direction,bool fine) {
-        if(id==VolumeField)curve.volume(true,clamp(editor.volume()+direction*(fine?.1:.5),-24,6));
+        if(id==VolumeField)curve.volume(clamp(editor.volume()+direction*(fine?.1:.5),-24,6));
         else if(curve.selected>=0) {
             Band b=curve.bands[curve.selected];
             const double by=direction*(fine?.1:1);
@@ -1024,7 +1023,7 @@ struct App {
         if(GetCapture()==window)ReleaseCapture();
         refresh();
     }
-    bool key(WPARAM w) {
+    bool key(WPARAM w,bool alt=false) {
         const bool ctrl=held(VK_CONTROL),shift=held(VK_SHIFT);
         if(w==VK_ESCAPE) {
             if(curve.dragging || curve.pulling)cancel();else PostMessageW(window,WM_CLOSE,0,0);
@@ -1044,22 +1043,33 @@ struct App {
         if(w==VK_TAB){showFocus=true;step(shift);return true;}
         if(w=='B'){activate(PowerItem);return true;}
         const int up=(w==VK_UP)-(w==VK_DOWN),right=(w==VK_RIGHT)-(w==VK_LEFT);
+        // After a click on a button, the arrows still belong to the graph. Tab is how they leave it.
+        if((up || right) && (alt || (!showFocus && !(focus>=PitchField && focus<=VolumeField))))focus=GraphItem;
+        const bool number=focus>=PitchField && focus<=VolumeField;
+        if(right && number && focus!=VolumeField){showFocus=true;pick(curve.beside(right));return true;}
         if(focus!=GraphItem) {
             if(w==VK_RETURN || w==VK_SPACE){showFocus=true;activate(focus);return true;}
-            if(up && focus>=PitchField && focus<=VolumeField){showFocus=true;adjust(focus,up,shift);return true;}
+            if(up && number){showFocus=true;adjust(focus,up,shift);return true;}
             if(right && (focus==SideA || focus==SideB)){showFocus=true;focus=right>0?SideB:SideA;activate(focus);access(focus,true);return true;}
             if(up<0 && (focus==DeviceItem || focus==SoundItem)){activate(focus);return true;}
             return false;
         }
+        // Left and Right pick a dot, Up and Down set its loudness. Alt turns them to pitch and sharpness.
         if(up || right) {
             showFocus=true;
-            if(curve.nudge(right,up,shift))touched(true);else redraw();
+            if(right && !alt)pick(curve.beside(right));
+            else if(alt?curve.nudge(right,0,shift,up):curve.nudge(0,up,shift))touched(true);
+            redraw();
             return true;
         }
         const int n=int(curve.count);
         switch(w) {
-            case VK_PRIOR:case VK_NEXT:if(n){showFocus=true;pick((curve.selected+n+(w==VK_NEXT?1:-1))%n);}return true;
-            case VK_HOME:case VK_END:if(n){showFocus=true;pick(w==VK_END?n-1:0);}return true;
+            case VK_PRIOR:case VK_NEXT: {
+                const int way=w==VK_NEXT?1:-1,next=curve.beside(way);
+                showFocus=true;pick(next<0?curve.beside(-way,true):next);
+                return true;
+            }
+            case VK_HOME:case VK_END:showFocus=true;pick(curve.beside(w==VK_END?1:-1,true));return true;
             case VK_DELETE:editor.removeDot(curve.selected);touched();return true;
             case VK_INSERT:menuHz=0;showFocus=true;command(CmdAdd);if(curve.selected>=0)access(Dot+curve.selected,true);return true;
             case VK_RETURN:case VK_SPACE:if(n)openBox(LoudField);return true;
@@ -1154,6 +1164,7 @@ struct App {
                 return 0;
             }
             case WM_KEYDOWN:if(key(w))return 0;break;
+            case WM_SYSKEYDOWN:if(w>=VK_LEFT && w<=VK_DOWN && key(w,true))return 0;break;
             case WM_SYSCOMMAND:
                 // Alt is part of a drag here. Letting go of it alone must not open the window menu.
                 if((w&0xFFF0)==SC_KEYMENU && !l)return 0;

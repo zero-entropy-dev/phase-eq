@@ -25,7 +25,7 @@ inline double decibels(const Section& f,double hz,double rate) {
     return 10*log10(power(f.b0,f.b1,f.b2)/power(1,f.b1,f.a2));
 }
 
-// A whole sound: the dots and the overall volume. Without a chosen volume it is automatic.
+// A whole sound: the dots and the overall volume, which is 0 until someone chooses one.
 struct Settings {
     unsigned count=0;
     bool manual=false;
@@ -49,8 +49,11 @@ struct Settings {
     bool is(const Settings& s) const {return manual==s.manual && (!manual || preamp==s.preamp) && sameBands(s);}
 };
 
-// Tenths of a dB to take back, as the C# editor works it out. Both store the result
-// in Windows, so the arithmetic must agree to the last bit. No fused multiply here.
+// Boosts play at full strength. The engine's limiter catches the peaks that would distort.
+inline double gain(const Settings& s){return s.manual?s.preamp:0;}
+// The tallest boost plus a margin, in tenths of a dB. Up to 0.1.0.21 the volume dropped by
+// this to make room, and Windows still holds those numbers. The C# editor wrote some of
+// them, so the arithmetic must agree to the last bit. No fused multiply here.
 inline int peakTenths(const Settings& s) {
 #pragma clang fp contract(off)
     bool boost=false;
@@ -75,16 +78,13 @@ inline int peakTenths(const Settings& s) {
     }
     return peak>0?int(ceil(10*peak+3)):0;
 }
-// The whole peak plus a margin. Curves made before 0.1.0.16 still use this.
-inline double fullTrim(const Settings& s){const int t=peakTenths(s);return t?-t/10.:0;}
-// The first 3 dB of boost is left alone. Very loud music can clip by that much.
-inline double trim(const Settings& s) {
-    static Settings last;
-    static double value=0;
-    if(!last.sameBands(s)){last=s;const int t=33-peakTenths(s);value=t<0?t/10.:0;}
-    return value;
+// The volume for a program with no limiter. It leaves the first 3 dB of boost alone.
+inline double room(const Settings& s){const int t=33-peakTenths(s);return t<0?t/10.:0;}
+// True for a volume an older version chose by itself. Until 0.1.0.15 it was the whole peak.
+inline bool oldAutomatic(const Settings& s) {
+    const int t=peakTenths(s);
+    return s.preamp==room(s) || s.preamp==(t?-t/10.:0);
 }
-inline double gain(const Settings& s){return s.manual?s.preamp:trim(s);}
 
 struct Curve {
     static constexpr unsigned Steps=360;
@@ -217,13 +217,25 @@ struct Curve {
         next.q*=pow(1.15,clamp(notches,-20,20));
         return set(next);
     }
-    bool nudge(int pitch,int loudness,bool precise) {
+    bool nudge(int pitch,int loudness,bool precise,int sharpness=0) {
         if(dragging || pulling || selected<0)return false;
         const double step=precise?.1:.5;
         Band next=bands[selected];
         next.db+=loudness*step;
         next.hz*=pow(2,pitch*step/6);
+        next.q*=pow(1.15,sharpness*(precise?.2:1));
         return set(next);
+    }
+    // The next dot along the graph, or the outermost one that way. -1 when there is none.
+    // Dots can be dragged past each other, so their order in the list says nothing.
+    int beside(int way,bool outermost=false) const {
+        const auto after=[&](int a,int b){return bands[a].hz!=bands[b].hz?bands[a].hz>bands[b].hz:a>b;};
+        int best=-1;
+        for(int i=0;i<int(count);++i) {
+            if(!outermost && selected>=0 && (i==selected || after(i,selected)!=(way>0)))continue;
+            if(best<0 || after(i,best)==(outermost?way>0:way<0))best=i;
+        }
+        return best;
     }
     // A new dot is flat, so adding one never changes the sound by itself.
     // Without a pitch it goes in the widest gap.
@@ -269,11 +281,10 @@ struct Curve {
         if(dragging || pulling || selected<0 || !same(next,clamp(next)))return false;
         return set(next);
     }
-    bool volume(bool byHand,double db) {
-        db=round(db*10)/10;
-        if(byHand && !(db>=-24 && db<=6))return false;
-        if(byHand==manual && (!manual || db==preamp))return false;
-        manual=byHand;preamp=manual?db+0.:0;
+    bool volume(double db) {
+        db=round(db*10)/10+0.; // Never -0, which would be saved as a different sound.
+        if(!(db>=-24 && db<=6) || db==preamp)return false;
+        manual=db!=0;preamp=db;
         return true;
     }
 private:

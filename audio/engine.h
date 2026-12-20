@@ -58,21 +58,47 @@ struct Bank {
         }
     }
 };
+// Turns a peak down instead of letting Windows cut it off. It acts on the sample that
+// would pass full scale, so it adds no delay. All channels move together, which keeps
+// the stereo image still. A steady tone holds one gain, so only its onset is bent.
+struct Limiter {
+    double gain, rise;
+    unsigned hold, held;
+    void init(unsigned rate) {
+        gain=1;held=0;
+        hold=rate/40; // Half a cycle at 20 Hz. Any shorter and deep bass would ripple.
+        rise=1-exp(-1/(.15*rate));
+    }
+    // Flat sound is never limited, only let go of.
+    double next(double peak,bool flat) {
+        if(!flat && peak*gain>1){gain=1/peak;held=hold;}
+        else if(gain<1) {
+            if(!flat && peak*gain>.98)held=hold; // Still needed. Letting go would pump.
+            else if(held)--held;
+            else if((gain+=(1-gain)*rise)>1-1e-6)gain=1;
+        }
+        return gain;
+    }
+};
 struct Engine {
     Bank bank[2];
+    Limiter limiter;
     unsigned channels, length, left, active;
     bool init(unsigned rate,unsigned ch,const Profile& p) {
         Plan plan;
         if(!ch || ch>MaxChannels || !prepare(plan,p,rate))return false;
         channels=ch;length=rate/50;active=0;left=0;
         bank[0]={plan,{}};
+        limiter.init(rate);
         return true;
     }
+    bool flat() const {return !left && !bank[active].plan.count && bank[active].plan.gain==1.;}
     void reset() {
         // A discontinuity discards history, but keeps the newest settings.
         if(left)active=1-active;
         left=0;
         bank[active]=Bank{bank[active].plan,{}};
+        limiter.gain=1;limiter.held=0;
     }
     static unsigned common(const Plan& current,const Plan& next) {
         unsigned shared=0;
@@ -114,7 +140,7 @@ struct Engine {
         return true;
     }
     void process(const float* src,float* dst,unsigned frames) {
-        if(!left && !bank[active].plan.count && bank[active].plan.gain==1.){
+        if(flat() && limiter.gain==1){
             // Flat has no tail. Keep the finite-sample guarantee even in place.
             const size_t count=size_t(frames)*channels;
             if(!src){for(size_t i=0;i<count;++i)dst[i]=0.f;}
@@ -123,14 +149,18 @@ struct Engine {
         }
         for(unsigned i=0;i<frames;++i) {
             const double weight=left?double(length-left+1)/length:0.;
+            double frame[MaxChannels],peak=0;
             for(unsigned c=0;c<channels;++c) {
                 // One non-finite input would otherwise poison the recursive state forever.
                 const float in=src?*src++:0.f;
                 const double x=isfinite(in)?in:0.;
                 double y=bank[active].sample(x,c);
                 if(left)y+=weight*(bank[1-active].sample(x,c)-y);
-                *dst++=fabs(y)<=FLT_MAX?float(y):0.f;
+                frame[c]=fabs(y)<=FLT_MAX?y:0.;
+                peak=fmax(peak,fabs(frame[c]));
             }
+            const double gain=limiter.next(peak,flat());
+            for(unsigned c=0;c<channels;++c)*dst++=float(frame[c]*gain);
             if(left && !--left)active=1-active;
         }
         bank[active].flushTiny(channels);

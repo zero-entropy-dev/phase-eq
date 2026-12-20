@@ -24,7 +24,7 @@ For an isolated UI check, use `dotnet bin/eq/PhaseEQ.dll --test` instead of laun
 | Compare two versions | **A** and **B**, or Ctrl+1 and Ctrl+2 |
 | Reset a dot's loudness | Double-click it |
 | Add or remove a dot | Use **+ Add dot** or right-click |
-| Change the overall volume (preamp) | Open **Volume** at the top right. Auto ignores the first 3 dB of boost and takes back the rest, so very loud music can clip by up to 3 dB. Set it lower to rule that out |
+| Change the overall volume (preamp) | Open **Volume** at the top right. With the Phase engine a boost never lowers it, and a [limiter](audio/README.md#the-limiter) softens peaks that would distort. Equalizer APO has none, so there Auto ignores the first 3 dB of boost and takes back the rest. Very loud music can still clip by up to 3 dB |
 
 ## What changes your sound?
 
@@ -41,7 +41,7 @@ The editor can preview curves and copy filters without an engine. On a configure
 ## Inside the project
 
 - [Editor](Equaliser/PhaseEQ.csproj) · WPF, a [custom curve display](EqCurve.cs), named presets and separate A/B drafts.
-- [Audio engine](audio/engine.h) · Up to 16 bell filters, preamp and short transitions between curves. Windows hosts the effect, so the editor can close.
+- [Audio engine](audio/engine.h) · Up to 16 bell filters, preamp, a limiter and short transitions between curves. Windows hosts the effect, so the editor can close.
 - [Native editor](native/README.md) · The whole editor without .NET, and an installer that carries the engine. Built from source for now.
 - [Native tests](audio/README.md) · Build the engine and measure its response without changing a playback device.
 

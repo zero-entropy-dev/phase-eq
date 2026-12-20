@@ -542,6 +542,40 @@ int main(int argc,char** argv){
     CHECK(config->UnlockForProcess()==S_OK);
     puts("PASS invalid sample recovery and reset without stale filter history");
     puts("PASS live filter change on a 1 kHz tone");
+    // A boost past full scale. The tone must settle at full scale as a clean tone, with
+    // the quiet channel turned down by the same amount and nothing over the top on the way.
+    Profile boost{1,0,{{1000,6,1}}};
+    CHECK(control->SetCurve(&boost)==S_OK && lock()==S_OK);
+    const auto tone=[&](int block,double left,double right){
+        for(int i=0;i<480;i++){
+            const double s=sin(6.283185307179586*(480*block+i)/48);
+            input[2*i]=float(left*s);input[2*i+1]=float(right*s);
+        }
+        run();
+        for(int i=0;i<960;i++)CHECK(fabs(output[i])<=1);
+    };
+    for(int block=0;block<50;++block)tone(block,.9,.09);
+    for(int i=0;i<480;i++){
+        const double s=sin(6.283185307179586*i/48);
+        const double top=output[24];
+        CHECK(top>.98 && fabs(output[2*i]-top*s)<1e-3 && fabs(output[2*i+1]-.1*top*s)<1e-4);
+    }
+    // Once the loud part ends, the whole boost comes back.
+    for(int block=0;block<250;++block)tone(block,.25,.25);
+    CHECK(fabs(output[24]-.25*pow(10.,.3))<1e-5);
+    // Turning the EQ off while it works must not jump, and must end bit for bit.
+    for(int block=0;block<50;++block)tone(block,.9,.9);
+    CHECK(control->SetCurve(&flat)==S_OK);
+    last=output[958];
+    for(int block=0;block<250;++block){
+        tone(block,.9,.9);
+        for(int i=0;i<960;i+=2){CHECK(fabs(output[i]-last)<.14);last=output[i];}
+    }
+    CHECK(!memcmp(input,output,960*sizeof(float)));
+    for(int i=0;i<960;i++)input[i]=i&1?1.5f:-1.25f;
+    run();CHECK(!memcmp(input,output,960*sizeof(float)));
+    CHECK(config->UnlockForProcess()==S_OK);
+    puts("PASS limiter keeps boosts under full scale, holds a steady tone, recovers and leaves flat sound alone");
     // A control burst A -> B -> A before the next render must sound identical
     // to uninterrupted A. A narrow bass filter exposes a cold restart.
     Profile bass{1,0,{{40,-9,6}}};
@@ -608,7 +642,7 @@ int main(int argc,char** argv){
     }
     format.f.dwSamplesPerFrame=2;format.f.dwChannelMask=3;
     puts("PASS rapid edits, last value, reset during transition, mono, 5.1 and 7.1");
-    Profile curve{4,-1.,{{60,4,.75},{320,-2,1},{3200,1,.9},{10500,3,.6}}};
+    Profile curve{4,0,{{60,4,.75},{320,-2,1},{3200,1,.9},{10500,3,.6}}};
     // Load an independent instance from the editor profile, never SetCurve.
     control->Release();config->Release();rt->Release();effect->Release();
     CHECK(factory->CreateInstance(nullptr,BaseId,(void**)&effect)==S_OK);

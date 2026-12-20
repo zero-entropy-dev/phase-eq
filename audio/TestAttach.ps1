@@ -3,6 +3,8 @@
 param([string]$Engine)
 $ErrorActionPreference='Stop'
 if(!$Engine){$Engine="$PSScriptRoot\..\bin\audio\trial\PhaseAudio.dll"}
+# Windows looks for a registered relative path in System32, so a pretend effect needs the whole one.
+$Engine=(Resolve-Path -LiteralPath $Engine).ProviderPath
 Set-StrictMode -Version Latest
 $name="PhaseAttachTest-$PID"
 $root="Software\$name"

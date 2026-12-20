@@ -14,7 +14,8 @@ Use [Zig 0.15.2](https://ziglang.org/download/) and the [Windows headers](../aud
 - **Add a dot:** pull the line up or down. Right-click or Insert also works.
 - **Remove a dot:** right-click it, or press Delete. Ctrl+Z brings it back.
 - **Change a dot:** drag for loudness, Alt-drag for pitch, scroll for sharpness. Shift is finer. Double-click resets loudness. Click a number below the graph to type it.
-- **Keyboard:** Tab moves between controls. Page Up and Page Down choose a dot and the arrow keys move it. B switches EQ on or off. Ctrl+1 and Ctrl+2 choose A or B.
+- **Boost freely:** the overall volume stays where you put it. [A limiter](../audio/README.md#the-limiter) softens peaks that would distort. **Copy as text** still lowers the volume to make room, because other programs may have no limiter.
+- **Keyboard:** Tab moves between controls. Left and Right pick a dot, Up and Down change its loudness. With Alt held they change pitch and sharpness. Shift is finer. B switches EQ on or off. Ctrl+1 and Ctrl+2 choose A or B.
 
 It shares saved sounds with the C# editor. Use one of them at a time: each refuses to overwrite a change made by the other. It does not control Equalizer APO.
 
@@ -38,7 +39,7 @@ The engine and [its setup script](../audio/Attach.ps1) travel inside the program
 
 | File | Holds |
 | --- | --- |
-| [curve.h](curve.h) | The graph, its gestures and the automatic volume. Its line comes from the filters in the [audio engine](../audio/engine.h). |
+| [curve.h](curve.h) | The graph, its gestures and the overall volume. Its line comes from the filters in the [audio engine](../audio/engine.h). |
 | [library.h](library.h) | Saved sounds and the last session, in the C# editor's encrypted files. |
 | [editor.h](editor.h) | Undo, A and B, switching devices and what the status line may claim. |
 | [pc.h](pc.h), [pretend.h](pretend.h) | The real PC, and a pretend one that can fail on demand. |

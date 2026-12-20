@@ -131,6 +131,23 @@ static void drive(App& app,Pretend& pc) {
     send(WM_KEYDOWN,VK_UP);need(fabs(c.bands[0].db-6.5)<.1,"arrow keys work");
     app.editor.choosePreset(3);app.refresh();
     send(WM_KEYDOWN,VK_HOME);need(c.selected==0,"Home");send(WM_KEYDOWN,VK_NEXT);need(c.selected==1,"Page Down");send(WM_KEYDOWN,VK_PRIOR);send(WM_KEYDOWN,VK_PRIOR);need(c.selected==3,"Page Up wraps");
+    // The whole sound from the arrow keys.
+    send(WM_KEYDOWN,VK_RIGHT);need(c.selected==3 && c.bands[3].hz==10500,"Right stops at the last dot");
+    send(WM_KEYDOWN,VK_LEFT);need(c.selected==2 && c.bands[2].hz==3200,"Left picks the dot before it");
+    send(WM_KEYDOWN,VK_UP);need(c.bands[2].db==1.5,"Up is louder");
+    send(WM_KEYDOWN,VK_LEFT);send(WM_KEYDOWN,VK_DOWN);need(c.selected==1 && c.bands[1].db==-2.5,"Down is quieter");
+    need(app.editor.undo(false) && c.bands[1].db==-2 && c.bands[2].db==1.5,"each dot undoes on its own");
+    app.pick(1);
+    send(WM_SYSKEYDOWN,VK_UP);need(c.selected==1 && fabs(c.bands[1].q-1.15)<1e-9 && c.bands[1].db==-2,"Alt+Up is sharper");
+    send(WM_SYSKEYDOWN,VK_LEFT);need(c.selected==1 && c.bands[1].hz<320 && c.bands[1].hz>300,"Alt+Left is lower in pitch");
+    for(int i=0;i<60;++i)send(WM_SYSKEYDOWN,VK_LEFT);
+    need(c.selected==1 && c.bands[1].hz<60,"a dot can pass another");
+    send(WM_KEYDOWN,VK_LEFT);need(c.selected==1,"and is then the first");
+    send(WM_KEYDOWN,VK_RIGHT);need(c.selected==0,"the order is what the graph shows");
+    click(SideA);need(!app.showFocus,"a click hides the keyboard ring");
+    send(WM_KEYDOWN,VK_RIGHT);need(c.selected==2 && !app.editor.isB && app.focus==GraphItem,"after a click the arrows still edit");
+    app.focus=LoudField;app.showFocus=true;send(WM_KEYDOWN,VK_LEFT);need(c.selected==0 && app.focus==LoudField,"a number field can change dot too");
+    app.focus=GraphItem;app.editor.choosePreset(3);app.refresh();
     send(WM_MOUSEMOVE,0,where(c.handle(0)));need(app.tipFor==Dot && wcsstr(app.item(Dot)->tip,L"60 Hz   +4.0 dB"),"a dot explains itself");
     puts("PASS pull to add, right-click, Undo, Insert, Delete and the keyboard");
 
@@ -145,7 +162,8 @@ static void drive(App& app,Pretend& pc) {
     need(!app.editing,"clicking away finishes typing");
     type(VolumeField,L"-5",VK_RETURN);need(c.manual && c.preamp==-5,"type the volume");
     app.adjust(VolumeField,1,false);need(c.preamp==-4.5,"step the volume");
-    copy(wanted,L"Automatic");app.menuFor(VolumeField);need(!c.manual,"back to automatic");
+    copy(wanted,L"Set back to 0");app.menuFor(VolumeField);need(!c.manual && app.editor.volume()==0,"volume back to 0");
+    app.menuFor(VolumeField);need(wcsstr(menuText,L"[-]Set back to 0"),"nothing left to set back");
     puts("PASS typing values");
 
     app.openBox(NameField);SetWindowTextW(app.box,L"  Late night ");SendMessageW(app.box,WM_KEYDOWN,VK_RETURN,0);

@@ -111,10 +111,10 @@ public partial class MainWindow
         check(Equalizer.Trim(One(3))==0 && Equalizer.Trim(One(6))==-3 && Equalizer.Trim(Enumerable.Repeat(One(3)[0],3).ToArray()) is >=-6.1 and <=-6,
             "Automatic volume ignores the first 3 dB and counts overlapping boosts");
         var boost=One(6);
-        // A curve from an older version is still automatic and moves to the new volume once opened.
-        check(NativeProfile.Decode(NativeProfile.Encode(new(boost,-6.3))).Preamp==null &&
-            NativeProfile.Decode(NativeProfile.Encode(new(boost))).Preamp==null &&
-            NativeProfile.Decode(NativeProfile.Encode(new(boost,-4))).Preamp==-4,"Native curves from both rules open in Auto");
+        // The engine has a limiter, so Auto is 0 there. A volume an older version worked out is still Auto.
+        check(BitConverter.ToDouble(NativeProfile.Encode(new(boost)),8)==0 &&
+            new double?[]{null,-6.3,-3}.All(old=>NativeProfile.Decode(NativeProfile.Encode(new(boost,old))).Preamp==null) &&
+            NativeProfile.Decode(NativeProfile.Encode(new(boost,-4))).Preamp==-4,"Native curves leave the volume alone and older ones open in Auto");
         string path=Path.Combine(root,"volume.txt"),bands=System.Text.Json.JsonSerializer.Serialize(boost);
         const string filter="Filter: ON PK Fc 1000 Hz Gain 6 dB Q 1\r\n";
         File.WriteAllText(path,ApoLink.Original+"# Phase EQ "+bands+"\r\nPreamp: -6.3 dB\r\n"+filter);

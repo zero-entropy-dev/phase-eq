@@ -200,19 +200,20 @@ public partial class MainWindow
         if(Shelf.IsVisible)return;
         Curve.Focus();
         TrimLabel();
-        TrimPanel.Open(autoTrim,Curve.Preamp);
+        TrimPanel.Open(autoTrim,Curve.Preamp,nativeSession);
     }
     void TrimLabel()
     {
-        autoTrim=Equalizer.Trim(Curve.Bands);
+        autoTrim=nativeSession?0:Equalizer.Trim(Curve.Bands);
         ShowTrim();
     }
     void ShowTrim()
     {
         EqTrim.Content=$"Volume  {Curve.Preamp??autoTrim:+0.0;-0.0;0.0} dB";
-        EqTrim.SetResourceReference(ForegroundProperty,Curve.Preamp==null?"Soft":Curve.Preamp>autoTrim?"EqBypass":"Second");
+        bool risky=!nativeSession && Curve.Preamp>autoTrim;
+        EqTrim.SetResourceReference(ForegroundProperty,Curve.Preamp==null?"Soft":risky?"EqBypass":"Second");
         EqTrim.ToolTip=Curve.Preamp==null?"Overall volume (preamp). Set automatically. Click to change.":
-            Curve.Preamp>autoTrim?"Overall volume (preamp). This may distort.":"Overall volume (preamp). Set by you. Click to change.";
+            risky?"Overall volume (preamp). This may distort.":"Overall volume (preamp). Set by you. Click to change.";
     }
     void EditEq()
     {

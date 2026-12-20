@@ -151,17 +151,23 @@ static void adding() {
 
 static void volumes() {
     const auto with=[](double db,unsigned n=1){Settings s;s.count=n;for(unsigned i=0;i<n;++i)s.bands[i]={1000,db,1};return s;};
-    check(trim(with(3))==0 && trim(with(6))==-3 && fullTrim(with(6))==-6.3 && trim(with(-9))==0,"automatic volume ignores the first 3 dB");
-    check(trim(with(3,3))<=-6 && trim(with(3,3))>=-6.1,"overlapping boosts count together");
+    check(gain(with(12))==0 && gain(with(3,3))==0,"a boost leaves the overall volume alone");
+    check(room(with(3))==0 && room(with(6))==-3 && room(with(-9))==0 && room(with(3,3))<=-6 && room(with(3,3))>=-6.1,
+        "copied text makes room, because other programs have no limiter");
     BYTE data[BytesMax];
     Settings back,s=with(6);
-    check(decode(data,encode(s,data),back) && back.is(s),"automatic survives Windows");
+    check(decode(data,encode(s,data),back) && back.is(s),"a boost survives Windows");
     s.manual=true;s.preamp=-4;
     check(decode(data,encode(s,data),back) && back.is(s),"a chosen volume survives Windows");
-    s.preamp=-6.3;
-    check(decode(data,encode(s,data),back) && !back.manual,"a curve from an older version opens as automatic");
+    static const double past[]={-6.3,-3};
+    for(double old:past) {
+        s.preamp=old;
+        check(decode(data,encode(s,data),back) && !back.manual && gain(back)==0,"a volume an older version chose by itself is dropped");
+    }
     data[0]='X';check(!decode(data,40,back),"unknown data is refused");
-    puts("PASS automatic volume and the engine's format");
+    Curve c;
+    check(c.volume(-3) && c.manual && !c.volume(-3) && !c.volume(7) && c.volume(-.04) && !c.manual && !signbit(c.preamp),"0 means no volume was chosen");
+    puts("PASS overall volume and the engine's format");
 }
 
 static wchar_t folder[MAX_PATH];
@@ -235,7 +241,7 @@ static void editing() {
         e.curve.release();e.dragEnded();e.apply();
     };
     drag(5,60);
-    check(e.enabled && holds(pc,0,e.curve.settings()) && !wcscmp(e.title(),L"Custom") && !e.clean() && e.volume()==-3,"a drag reaches the device");
+    check(e.enabled && holds(pc,0,e.curve.settings()) && !wcscmp(e.title(),L"Custom") && !e.clean() && e.volume()==0,"a drag reaches the device and leaves the volume alone");
     check(e.undo(false) && e.curve.settings().flat() && !e.canUndo(false),"one drag is one undo");
     e.apply();check(!e.enabled && e.undo(true) && e.curve.bands[5].db==6,"redo");e.apply();
     const Settings six=e.curve.settings();
@@ -257,7 +263,7 @@ static void editing() {
     e.removeDot(5);e.status(text);
     check(e.curve.count==9 && e.canUndoNotice && !wcscmp(text,L"Removed the 1,000 Hz dot.") && e.undo(false) && e.curve.settings().is(six),"remove says so and undoes");
     e.removeFlat();e.apply();
-    check(e.curve.count==1 && e.volume()==-3 && e.undo(false),"clearing flat dots keeps the sound");e.apply();
+    check(e.curve.count==1 && e.curve.bands[0].db==6 && e.volume()==0 && e.undo(false),"clearing flat dots keeps the sound");e.apply();
 
     e.toggle();e.status(text);
     check(!e.enabled && e.bypassed && wcsstr(text,L"EQ is off") && e.canToggle(),"EQ off");
@@ -280,7 +286,7 @@ static void comparing() {
     for(int i=0;i<12;++i){e.compare(i%2);check(holds(pc,0,i%2?electronic:warm),"each side sounds like itself");}
     check(e.isB && e.undo(false) && e.curve.settings().is(warm),"undo in B is B's own");e.undo(true);e.apply();
     e.compare(false);check(!e.canUndo(true) && !wcscmp(e.title(),L"Night") && e.clean(),"A keeps its name and history");
-    e.curve.volume(true,-5);e.edited();e.apply();
+    e.curve.volume(-5);e.edited();e.apply();
     check(!e.clean() && e.save() && e.clean(),"save over the loaded sound");
     e.compare(true);
     check(!e.save(),"B has no name to save over");
@@ -354,13 +360,16 @@ static void devices() {
     pc.devices[2].ready=true;settle(e,pc);check(e.linked && !wcscmp(e.id,pc.devices[2].id) && !e.enabled,"setup from elsewhere is noticed");
     pc.devices[2].ready=false;settle(e,pc);check(!e.linked,"so is removal");
 
-    // A curve from 0.1.0.15 moves to the gentler volume once opened.
-    Settings old;old.count=1;old.bands[0]={1000,6,1};old.manual=true;old.preamp=-6.3;
-    clear();
-    const unsigned m=encode(old,pc.devices[1].sound);pc.devices[1].size=m;
-    pc.now=1;
-    Editor& newer=fresh(pc);
-    check(newer.linked && !newer.curve.manual && newer.volume()==-3 && holds(pc,1,newer.curve.settings()),"an older curve moves to the new volume");
+    // Older versions turned a boost down by themselves. Opening it gives the volume back.
+    static const double past[]={-6.3,-3};
+    for(double was:past) {
+        Settings old;old.count=1;old.bands[0]={1000,6,1};old.manual=true;old.preamp=was;
+        clear();
+        const unsigned m=encode(old,pc.devices[1].sound);pc.devices[1].size=m;
+        pc.now=1;
+        Editor& newer=fresh(pc);
+        check(newer.linked && !newer.curve.manual && newer.volume()==0 && holds(pc,1,newer.curve.settings()),"an older sound gets its volume back");
+    }
     (void)warm;
     puts("PASS switching, following, reconnecting, clashes, unknown data and setup");
 }

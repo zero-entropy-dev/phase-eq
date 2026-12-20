@@ -21,8 +21,8 @@ inline bool decode(const BYTE* in,unsigned size,Settings& s) {
     memcpy(&s.preamp,in+8,8);
     memcpy(s.bands,in+16,sizeof(Band)*s.count);
     if(!s.valid())return false;
-    // Windows holds only the final volume. One that either automatic rule gives is automatic.
-    s.manual=s.preamp!=trim(s) && s.preamp!=fullTrim(s);
+    // Windows holds only the final volume. One that an older version chose by itself goes back to 0.
+    s.manual=s.preamp!=0 && !oldAutomatic(s);
     if(!s.manual)s.preamp=0;
     return s.valid();
 }
@@ -112,6 +112,7 @@ public:
         if(!now.is(shown))pending=true;
         return true;
     }
+    void stepsEnded(){stepping=false;} // Another dot was picked, so its steps undo on their own.
     void dragEnded(){ending=true;edited();ending=inDrag=false;}
     void dragCancelled() {
         // The step this drag recorded goes away with it.
@@ -128,7 +129,6 @@ public:
         if(linked && !bypassed)write(now.shaped()?&now:nullptr);
     }
     double volume() const {return gain(curve.settings());}
-    double automatic() const {return trim(curve.settings());}
 
     bool undo(bool forward) {
         History &from=forward?*redos:*undos,&to=forward?*undos:*redos;
@@ -347,7 +347,7 @@ public:
         if(ready && pc->read(id,expected,expectedSize)) {
             BYTE mine[BytesMax];
             enabled=expectedSize && !flat(expected,expectedSize);
-            // The draft remembers a chosen volume that happens to equal the automatic one.
+            // The draft remembers a chosen volume that happens to equal an older automatic one.
             if(enabled && hasDraft && same(mine,encode(d.now.current,mine),expected,expectedSize))live=d.now.current;
             else if(enabled)stuck=!decode(expected,expectedSize,live);
             if(stuck)enabled=false;

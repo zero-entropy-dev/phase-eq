@@ -68,7 +68,8 @@ internal static class Equalizer
         for(int i=0;i<bands.Count;i++)if(i!=skip)db+=bands[i].Response(f,rate);
         return db;
     }
-    // Leave the first 3 dB of boost alone and take back only the rest. Holding back
+    // For Equalizer APO and copied filters, which have no limiter. The Phase engine has
+    // one and needs no room. Leave the first 3 dB alone and take back only the rest. Holding back
     // the whole peak made a small bass boost sound like a volume cut. Very loud
     // music can clip by up to 3 dB in the boosted range. Adding zero avoids -0.
     internal static double Trim(IReadOnlyList<Bell> bands)=>Math.Min(0,Math.Round(FullTrim(bands)+3.3,1))+0.0;

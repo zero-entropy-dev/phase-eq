@@ -9,14 +9,15 @@ public partial class EqPreamp:UserControl
 {
     double automatic;
     double? manual;
-    bool updating;
+    bool updating,limited;
     internal event Action<double?>? Changed;
     internal event Action? Closed;
     public EqPreamp()=>InitializeComponent();
 
-    internal void Open(double recommended,double? value)
+    // With a limiter behind it, no volume is too loud.
+    internal void Open(double recommended,double? value,bool hasLimiter)
     {
-        automatic=recommended;
+        automatic=recommended;limited=hasLimiter;
         Visibility=Visibility.Visible;
         Display(value);
         UpdateLayout();
@@ -33,9 +34,11 @@ public partial class EqPreamp:UserControl
         ValueBox.Tag=ValueBox.Text;
         Auto.SetResourceReference(ForegroundProperty,value==null?"Second":"Soft");
         Auto.SetResourceReference(BackgroundProperty,value==null?"Select":"Base");
-        Detail.Text=value==null?"Phase turns this down only when you boost by more than 3 dB.":
-            value>automatic?$"Louder than Auto, so it may distort. Auto would use {automatic:0.0} dB.":$"Set by you. Auto would use {automatic:0.0} dB.";
-        Detail.SetResourceReference(ForegroundProperty,value>automatic?"EqBypass":"Soft");
+        bool risky=!limited && value>automatic;
+        Detail.Text=limited?"Phase softens peaks that would distort.":
+            value==null?"Phase turns this down only when you boost by more than 3 dB.":
+            risky?$"Louder than Auto, so it may distort. Auto would use {automatic:0.0} dB.":$"Set by you. Auto would use {automatic:0.0} dB.";
+        Detail.SetResourceReference(ForegroundProperty,risky?"EqBypass":"Soft");
         updating=false;
     }
     void Change(double? value)

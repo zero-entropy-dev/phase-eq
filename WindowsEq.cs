@@ -17,7 +17,8 @@ internal static class NativeProfile
         using var writer=new BinaryWriter(data);
         writer.Write("PEQ1"u8);
         writer.Write(bands.Length);
-        writer.Write(settings.Gain);
+        // The engine's limiter catches what would distort, so Auto is simply 0 here.
+        writer.Write(settings.Preamp??0);
         foreach(var b in bands){writer.Write(b.Hz);writer.Write(b.Db);writer.Write(b.Q);}
         return data.ToArray();
     }
@@ -30,9 +31,9 @@ internal static class NativeProfile
         var bands=Enumerable.Range(0,count).Select(i=>new Bell(BitConverter.ToDouble(data,16+24*i),
             BitConverter.ToDouble(data,24+24*i),BitConverter.ToDouble(data,32+24*i))).ToArray();
         if(!Equalizer.Valid(bands))throw new InvalidDataException("Unknown EQ curve");
-        // The payload holds the final gain. Matching an automatic value, under the
-        // present or the older rule, means automatic.
-        var settings=new EqSettings(bands,gain==Equalizer.Trim(bands) || gain==Equalizer.FullTrim(bands)?null:gain);
+        // The payload holds the final gain. Zero, or a value that an older version
+        // worked out by itself, means automatic.
+        var settings=new EqSettings(bands,gain==0 || gain==Equalizer.Trim(bands) || gain==Equalizer.FullTrim(bands)?null:gain);
         return settings.Valid?settings:throw new InvalidDataException("Unknown EQ curve");
     }
     // FNV-1a, as the engine reports it.
