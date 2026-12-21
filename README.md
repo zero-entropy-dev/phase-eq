@@ -1,51 +1,55 @@
 # Phase EQ
 
-**A compact parametric equaliser for Windows.** Shape a curve with the mouse, fine-tune it by number, then switch between two versions while the music plays.
+**A small, free equaliser for Windows.** Shape your sound on a graph, and every app on that device hears it. It needs no Equalizer APO, no .NET and nothing else installed. There is one installer for ARM64 and one for x64, each about 0.2 MB.
 
-![Phase EQ editor with four bands and the selected filter drawn beneath the combined curve](editor.png)
+![Phase EQ shaping a pair of headphones: a curve with five dots, the bass and treble raised](app.png)
 
-Phase EQ is free to use. This early source release includes the standalone C# editor and an experimental C++ engine for Windows on ARM64 and x64.
+**This is an early test version, with no download yet.** It has run every day on one ARM64 laptop, with Equalizer APO removed, through its speakers and Bluetooth headphones. It has not been tried on an Intel or AMD PC. To try it now, [build the installer from source](native/README.md).
 
-## Try the editor
+## What it does
 
-On Windows with the .NET 8 Desktop SDK, run these commands from the repository root.
+- **Shape the sound:** pull the line to add a dot. Drag a dot to make that part louder or quieter, Alt-drag to move it, and scroll to make it wider or narrower. Right-click cancels.
+- **Bass and treble:** pull either end of the line to raise or lower everything below or above a point.
+- **Volume:** the bar beside the graph moves the whole curve, from −24 to +12 dB. A [limiter](audio/README.md#the-limiter) turns peaks down instead of letting them distort.
+- **Compare:** **A** and **B** hold two versions. Switch between them while the music plays.
+- **Headphone corrections:** paste Equalizer APO text, such as an [AutoEq](https://github.com/jaakkopasanen/AutoEq) correction, with Ctrl+V.
+- **Every device:** speakers and each pair of headphones keep their own sound. Switching, in the app or in Windows, is instant once Phase is set up.
+- **Stays on:** the sound keeps working after the window closes and after Windows restarts.
+- **Keyboard:** Left and Right pick a dot, Up and Down change it. Point at **?** in the corner for the main shortcuts. Screen readers can read and change everything through Windows UI Automation. It has not yet been tried with a screen reader.
+
+## What it changes on your PC
+
+Phase EQ is its own Windows audio effect. Windows runs it, so the window can close. It affects every app on the device you set up.
+
+1. The installer needs no administrator. It installs the app, then opens it.
+2. The app offers to set up your devices. It says what will change. Windows asks for permission once, and sound stops for a moment.
+3. The effect has no paid certificate, so Windows must be allowed to load unsigned audio effects (`DisableProtectedAudioDG`). That loosens a protection for every audio effect on the PC. The app explains this and asks first. **Saying no changes nothing.**
+4. Uninstalling puts your original sound back, and that setting too, unless it was already on or another app needs it. Your saved sounds stay.
+
+Phase never runs alongside Equalizer APO on one device. Setting up takes Equalizer APO off each device Phase uses, and uninstalling Phase puts it back.
+
+## Inside the project
+
+- [The app](native/README.md): Win32, Direct2D and DirectWrite in C++, with the audio effect inside it. It also covers the installer and how smooth drawing is.
+- [The audio effect](audio/README.md): up to 16 filters, the volume, a limiter and short fades between sounds. It explains the tests, which measure the sound without touching a real device.
+- [The older C# editor](#the-older-c-editor): the first version, kept for comparison.
+
+Every change to `main` builds both installers on clean GitHub Windows machines, then installs, sets up and removes them for real. Those machines have no real speakers, so the sound itself is checked by the tests above.
+
+When reporting an issue, include the Windows build, whether the PC is ARM64 or x64, the speakers or headphones, and the steps. Leave out device IDs and personal paths.
+
+## The older C# editor
+
+![The older C# editor with four dots](editor.png)
+
+The first version needs the .NET 8 Desktop SDK. It can also control Equalizer APO. It shares saved sounds with the app, except sounds with a bass or treble end, or a volume above +6 dB, which it can't read.
 
 ```powershell
 dotnet build Equaliser/PhaseEQ.csproj -c Release -o bin/eq
 dotnet bin/eq/PhaseEQ.dll
 ```
 
-For an isolated UI check, use `dotnet bin/eq/PhaseEQ.dll --test` instead of launching the editor. The test uses temporary profiles and simulated settings.
-
-| To | Use |
-| --- | --- |
-| Shape a band | Drag its dot vertically for loudness (gain), Alt-drag for pitch (frequency), scroll for sharpness (Q) |
-| Make a precise change | Hold Shift or enter Hz, dB and Q directly |
-| Compare two versions | **A** and **B**, or Ctrl+1 and Ctrl+2 |
-| Reset a dot's loudness | Double-click it |
-| Add or remove a dot | Use **+ Add dot** or right-click |
-| Change the overall volume (preamp) | Open **Volume** at the top right. With the Phase engine a boost never lowers it, and a [limiter](audio/README.md#the-limiter) softens peaks that would distort. Equalizer APO has none, so there Auto ignores the first 3 dB of boost and takes back the rest. Very loud music can still clip by up to 3 dB |
-
-## What changes your sound?
-
-The top row names the device Phase is changing and says whether EQ is on. Click the **Device** button to see the connected Windows playback devices. A tick marks the one this window is changing. Click another to switch your sound and the window to it. Each device keeps its own curve, so a new one starts flat. If you pick a device in Windows, or headphones connect, the window follows.
-
-Phase is set up on all your devices at once, including known ones that are unplugged. The first click on a device without Phase asks you, then Windows asks for permission and sound cuts out for a moment. After that, only a device Windows has never seen before asks again. A device that can't take Phase is left unchanged and doesn't hold up the others.
-
-Picking a device, including the ticked one, makes it the Windows playback device once Phase is there. The device used for calls stays the same. Windows has no documented way to do this, so a future update could break it. Phase then asks you to pick the device in Windows. If sound is going elsewhere, the status line at the bottom of the window says so. That line also reports whether Phase is processing. **Remove Phase…** in the same list puts the original sound back on every device. Reopen the list to refresh, or run `dotnet bin/eq/PhaseEQ.dll --outputs` to check devices without opening a window.
-
-The editor can preview curves and copy filters without an engine. On a configured output it can control [Equalizer APO](https://sourceforge.net/projects/equalizerapo/) or the native Phase engine. Edits can affect every app using that output and persist after the window closes. Turn **EQ off** before closing if you want the original sound.
-
-**Building the editor does not install a system audio effect.** The native engine has processed live audio on one ARM64 laptop. Broader device support, restart, sleep and recovery still need testing. An [installer](native/README.md#the-installer) can be built from source but is not ready for everyday PCs.
-
-## Inside the project
-
-- [Editor](Equaliser/PhaseEQ.csproj) · WPF, a [custom curve display](EqCurve.cs), named presets and separate A/B drafts.
-- [Audio engine](audio/engine.h) · Up to 16 bell and shelf filters, preamp, a limiter and short transitions between curves. Windows hosts the effect, so the editor can close.
-- [Native editor](native/README.md) · The whole editor without .NET, and an installer that carries the engine. Built from source for now.
-- [Native tests](audio/README.md) · Build the engine and measure its response without changing a playback device.
-
-When reporting an issue, include the Windows build, CPU architecture, output model, audio engine and steps to reproduce. Leave out device IDs and personal paths.
+`dotnet bin/eq/PhaseEQ.dll --test` checks it with pretend devices instead.
 
 ## Licence
 

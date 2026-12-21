@@ -1,6 +1,6 @@
-# Native editor
+# The app
 
-The [Phase EQ](../README.md) editor without .NET, as one small program. **It changes your sound** on any output where the Phase engine is already set up. Elsewhere it is a preview until you choose **Set up**.
+[Phase EQ](../README.md) as one small program, without .NET. **It changes your sound** on any output where the Phase engine is already set up. Elsewhere it is a preview until you choose **Set up**.
 
 ```powershell
 ./native/Check.ps1 -Compiler 'C:\tools\zig\zig.exe' -Headers 'C:\tools\aposdk' -Editor 'bin/eq/PhaseEQ.dll'
