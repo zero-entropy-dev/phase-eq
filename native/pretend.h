@@ -86,6 +86,11 @@ struct Pretend final: System {
     }
     bool accepts() override {return accepting;}
     bool stale() override {return old;}
+    bool online=true;
+    Version released;
+    int looks=0,visits=0;
+    bool newest(Version& v) override {++looks;v=released;return online;}
+    bool visit() override {++visits;return true;}
     int restore() override {
         if(declined)return 1;
         for(One& d:devices){d.ready=false;d.size=0;}

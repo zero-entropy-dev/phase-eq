@@ -274,8 +274,16 @@ static void drive(App& app,Pretend& pc) {
     click(SoundItem);click(PowerItem);need(!app.menu.count && app.editor.enabled==power,"a click elsewhere only closes it");
     click(SoundItem);send(WM_ACTIVATE,WA_INACTIVE);need(!app.menu.count,"so does another window");
     click(SoundItem);click(DeviceItem);pump(app);need(app.menu.owner==DeviceItem && app.menu.count,"but the other button opens its own");
-    row(L"");need(wcsstr(menuText,L"[-]Phase EQ " PHASE_VERSION),"the version is there to find");
+    row(L"");need(wcsstr(menuText,L"Check for updates|[-]Phase EQ " PHASE_VERSION),"the version is there to find");
     send(WM_KEYDOWN,VK_ESCAPE);
+    // Phase only goes online when someone asks, and only opens the browser for something newer.
+    need(!pc.looks,"nothing has gone online by itself");
+    const Settings unasked=c.settings();
+    const auto update=[&]{device(L"Check for updates");need(!app.job && c.settings().is(unasked),"checking changes nothing");};
+    update();need(pc.looks==1 && !pc.visits && !wcscmp(status(),L"You have the newest version."),"nothing newer");
+    pc.released.part[0]=99;update();need(pc.visits==1 && wcsstr(status(),L"99.0.0 is out"),"something newer opens the page");
+    pc.online=false;update();need(pc.visits==1 && wcsstr(status(),L"Couldn’t check"),"no internet is admitted");
+    pc.online=true;pc.released=Version();app.editor.say(L"");
     right({200,-12});row(L"");need(app.menu.owner==WindowMenu && wcsstr(menuText,L"Maximise|Minimise|Move|Size|Close|"),"the title bar has Phase's menu too");
     send(WM_KEYDOWN,VK_ESCAPE);
     send(WM_SYSCOMMAND,SC_KEYMENU,L' ');need(app.menu.owner==WindowMenu && app.menu.current==0,"and Alt+Space");send(WM_KEYDOWN,VK_ESCAPE);
@@ -722,6 +730,15 @@ int wmain(int count,wchar_t** words) {
         const bool no=real.refusal(words[2],why);
         printf("%s%ls%s%s\n",no?"REFUSED ":"READY",no?why:L"",real.accepts()?", unsigned effects allowed":"",real.stale()?", engine differs":"");
         return 0;
+    }
+    if(!wcscmp(words[1],L"online")) {
+        // Asks the real GitHub, so the ordinary checks leave it out.
+        Windows real;
+        Version v;
+        const ULONGLONG from=GetTickCount64();
+        const bool found=real.newest(v);
+        printf("%s %u.%u.%u in %u ms\n",found?"NEWEST":"NO ANSWER",v.part[0],v.part[1],v.part[2],unsigned(GetTickCount64()-from));
+        return !found;
     }
     need(SUCCEEDED(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED)) && SUCCEEDED(openGraphics()),"graphics");
     if(!wcscmp(words[1],L"calls")){calls();return 0;}

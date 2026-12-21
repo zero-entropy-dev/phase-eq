@@ -613,12 +613,27 @@ static void receive() {
     clear();
     puts("PASS 201 sounds and a session, both ways, byte for byte with the C# editor");
 }
+static void updates() {
+#define PHASE_ENTRY(v) "<entry><id>tag:github.com,2008:Repository/1500957910/" v "</id></entry>"
+    Version v;
+    const auto is=[&](unsigned a,unsigned b,unsigned c){return v.part[0]==a && v.part[1]==b && v.part[2]==c;};
+    check(newestIn("<id>tag:github.com,2008:https://github.com/x/releases</id>" PHASE_ENTRY("0.7.2"),v) && is(0,7,2),"the newest release is found");
+    check(newestIn(PHASE_ENTRY("0.9.9") PHASE_ENTRY("0.10.0") PHASE_ENTRY("v0.7.3"),v) && is(0,10,0),"ten comes after nine, in any order");
+    check(newestIn(PHASE_ENTRY("nightly") PHASE_ENTRY("9.9") PHASE_ENTRY("9.9.9-test") PHASE_ENTRY("9.9.99999999") PHASE_ENTRY("0.7.3"),v) && is(0,7,3),"other tags are ignored");
+    check(newestIn(PHASE_ENTRY("0.7.3") "&lt;id>tag:github.com,2008:Repository/1/9.9.9</id>",v) && is(0,7,3),"release notes can't pose as a version");
+    static const char* const broken[]={"","<html>Sorry</html>","<id>tag:github.com,2008:Repository/","<id>tag:github.com,2008:Repository/1","<id>tag:github.com,2008:Repository/1/",
+        "<id>tag:github.com,2008:Repository/1/v","<id>tag:github.com,2008:Repository/1/0.","<id>tag:github.com,2008:Repository/1/0.7.","<id>tag:github.com,2008:Repository/1/0.7.3"};
+    for(const char* b:broken)check(!newestIn(b,v),"a cut-off or wrong page says nothing");
+    Version a,b;
+    a.part[1]=7;a.part[2]=3;b=a;check(!a.above(b),"the same version is not newer");b.part[2]=2;check(a.above(b) && !b.above(a),"an older one isn't either");
+    puts("PASS finding the newest version, and ignoring everything else");
+}
 int main(int count,char** words) {
     check(count>1,"a folder for test files");
     MultiByteToWideChar(CP_ACP,0,words[1],-1,folder,MAX_PATH);
     CreateDirectoryW(folder,nullptr);
     if(count>2){if(!strcmp(words[2],"give"))give();else receive();return 0;}
-    maths();gestures();adding();volumes();shelving();pasting();saving();editing();comparing();devices();
+    maths();gestures();adding();volumes();shelving();pasting();saving();editing();comparing();devices();updates();
     clear();
     return 0;
 }

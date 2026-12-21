@@ -2,6 +2,7 @@
 #include <mmdeviceapi.h>
 #include <audiopolicy.h>
 #include <propsys.h>
+#include <winhttp.h>
 #include "editor.h"
 #include "setup.h"
 
@@ -191,6 +192,33 @@ public:
     bool stale() override {
         wchar_t path[MAX_PATH],beside[MAX_PATH+16];
         return engine(path) && (!sameFile(path,part(EngineResource)) || !script(beside,false) || !sameFile(beside,part(ScriptResource)));
+    }
+    // Reads the public list of releases. Sends nothing about the person, the PC or this version.
+    bool newest(Version& v) override {
+        constexpr DWORD Room=512*1024;
+        char* feed=(char*)malloc(Room+1);
+        DWORD size=0,code=0,wide=sizeof code;
+        bool whole=false;
+        HINTERNET web=WinHttpOpen(L"Phase EQ",WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,nullptr,nullptr,0),site=nullptr,page=nullptr;
+        if(web)WinHttpSetTimeouts(web,4000,4000,4000,4000);
+        if(web)site=WinHttpConnect(web,L"github.com",INTERNET_DEFAULT_HTTPS_PORT,0);
+        if(site)page=WinHttpOpenRequest(site,L"GET",L"/zero-entropy-dev/phase-eq/releases.atom",nullptr,nullptr,nullptr,WINHTTP_FLAG_SECURE);
+        if(feed && page && WinHttpSendRequest(page,nullptr,0,nullptr,0,0,0) && WinHttpReceiveResponse(page,nullptr) &&
+            WinHttpQueryHeaders(page,WINHTTP_QUERY_STATUS_CODE|WINHTTP_QUERY_FLAG_NUMBER,nullptr,&code,&wide,nullptr) && code==200) {
+            // Newest first, so a list too long to hold still starts with what matters.
+            for(DWORD got=0;(whole=WinHttpReadData(page,feed+size,Room-size,&got)) && got && size<Room;)size+=got;
+        }
+        if(page)WinHttpCloseHandle(page);
+        if(site)WinHttpCloseHandle(site);
+        if(web)WinHttpCloseHandle(web);
+        if(feed)feed[size]=0;
+        const bool found=whole && newestIn(feed,v);
+        free(feed);
+        return found;
+    }
+    // Always this address, never one that came from the internet.
+    bool visit() override {
+        return INT_PTR(ShellExecuteW(nullptr,L"open",L"https://github.com/zero-entropy-dev/phase-eq/releases",nullptr,nullptr,SW_SHOWNORMAL))>32;
     }
     // Ask before anyone sees a permission prompt. This only reads.
     bool refusal(const wchar_t* id,wchar_t (&why)[TextMax]) override {

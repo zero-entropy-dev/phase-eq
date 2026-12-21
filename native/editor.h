@@ -1,6 +1,7 @@
 #pragma once
 #include "library.h"
 #include "text.h"
+#include "update.h"
 
 // Everything the window does, without the window: which device, which sound, A and B,
 // undo, saving, and what Windows has been told. Tests drive it with a pretend PC.
@@ -55,6 +56,8 @@ struct System {
     virtual bool removable()=0;
     virtual bool accepts()=0;                                     // Windows already loads unsigned effects.
     virtual bool stale()=0;                                       // This app brought another engine or setup script.
+    virtual bool newest(Version& v)=0;                            // Asks GitHub. The only time Phase goes online.
+    virtual bool visit()=0;                                       // Opens the download page.
 };
 
 struct Preset { const wchar_t* name; unsigned count; Band bands[10]; };

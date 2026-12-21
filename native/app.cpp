@@ -18,7 +18,7 @@ namespace {
 constexpr int MinWidth=520,MinHeight=340;
 enum { None, DeviceItem, SoundItem, SideA, SideB, PowerItem, GraphItem, PitchField, LoudField, SharpField, VolumeField, VolumeSlider, UndoItem, StatusItem, HelpItem, NameField, BoxMenu, WindowMenu,
     MenuPanel,AskPanel, AskText, AskNo, AskYes, Dot=100, RowItem=1000 };
-enum { CmdRemove=1, CmdResetDb, CmdResetQ, CmdAdd, CmdUndo, CmdRedo, CmdClear, CmdCopy, CmdPaste, CmdSave, CmdSaveAs, CmdLevel, CmdRestore, CmdBack,
+enum { CmdRemove=1, CmdResetDb, CmdResetQ, CmdAdd, CmdUndo, CmdRedo, CmdClear, CmdCopy, CmdPaste, CmdSave, CmdSaveAs, CmdLevel, CmdRestore, CmdUpdate, CmdBack,
     CmdBoxCut, CmdBoxCopy, CmdBoxPaste, CmdBoxAll, CmdWindow, CmdWindowLast=CmdWindow+5, CmdKind=50, CmdPreset=100, CmdSaved=200, CmdDelete=500, CmdDevice=800, CmdRename=900 };
 enum { WM_ACTIVATEITEM=WM_APP+1, WM_JOBDONE, WM_JOBASK, WM_JOBSAY, WM_SETITEM };
 enum { ApplyTimer=1, WatchTimer, NoticeTimer, TipTimer };
@@ -133,7 +133,8 @@ struct Item {
 
 struct App;
 struct Job {
-    enum Kind { List, Play, SetUp, Restore } kind;
+    enum Kind { List, Play, SetUp, Restore, Update } kind;
+    Version newest;
     App* app;
     Device device;
     Devices found;
@@ -309,7 +310,8 @@ struct App {
                 if(b.h<4)continue;
                 const Row& r=menu.rows[i];
                 put(RowItem+int(i),b,r.text,r.ticked?L"Selected":r.keys,r.more?L"Right-click to rename or delete it, or press Right.":
-                    r.cmd==CmdPaste?L"Use a sound someone shared, or a headphone correction such as AutoEq’s.":L"",r.enabled,false);
+                    r.cmd==CmdPaste?L"Use a sound someone shared, or a headphone correction such as AutoEq’s.":
+                    r.cmd==CmdUpdate?L"Asks GitHub for the newest version. Phase never goes online otherwise.":L"",r.enabled,false);
             }
         }
         if(asking) {
@@ -770,6 +772,7 @@ struct App {
             return;
         }
         if(!cmd || locked)return;
+        if(cmd==CmdUpdate){start(Job::Update);return;}
         if(cmd>=CmdRename) {
             const unsigned i=unsigned(cmd-CmdRename);
             if(i<shelf.count)openBox(NameField,shelf.list[i].name);
@@ -853,6 +856,7 @@ struct App {
             if(!devices.count)m.add(0,L"No speakers or headphones are connected",false);
             m.rule();
             if(pc->removable())m.add(CmdRestore,L"Remove Phase…");
+            m.add(CmdUpdate,L"Check for updates");
             m.add(0,L"Phase EQ " PHASE_VERSION,false);
         } else if(id==SoundItem && about>=0) {
             m.page=about;
@@ -1292,6 +1296,7 @@ struct App {
         job=j;
         if(kind_==Job::Restore){editor.saveDraft();told();locked=true;editor.say(L"Putting the original sound back…");}
         if(kind_==Job::SetUp)editor.say(L"Checking this device…");
+        if(kind_==Job::Update)editor.say(L"Checking for updates…");
         refresh();
         HANDLE t=CreateThread(nullptr,0,work,j,0,nullptr);
         if(t)CloseHandle(t);else {job=nullptr;locked=false;free(j);}
@@ -1312,6 +1317,7 @@ struct App {
             case Job::List:j.ok=pc.list(j.found);break;
             case Job::Play:j.playing=pc.play(j.device.id);break;
             case Job::Restore:j.code=pc.restore();break;
+            case Job::Update:j.ok=pc.newest(j.newest);break;
             case Job::SetUp:
                 j.update=pc.on(j.device.id);
                 j.allow=!pc.accepts();
@@ -1367,6 +1373,17 @@ struct App {
                 editor.picked(j.device.id,j.playing);
                 swprintf(text,TextMax,j.playing?L"Now playing on %ls.":L"EQ is on %ls. Pick it in Windows to hear it.",j.device.name);
                 break;
+            case Job::Update: {
+                static const unsigned numbers[]={PHASE_NUMBERS};
+                Version mine;
+                for(int i=0;i<3;++i)mine.part[i]=numbers[i];
+                const unsigned* v=j.newest.part;
+                if(!j.ok)copy(text,L"Couldn’t check for updates. Are you online?");
+                else if(!j.newest.above(mine))copy(text,L"You have the newest version.");
+                else swprintf(text,TextMax,pc->visit()?L"Phase EQ %u.%u.%u is out. The download page is open in your browser.":
+                    L"Phase EQ %u.%u.%u is out. Find it on the Phase EQ page on GitHub.",v[0],v[1],v[2]);
+                break;
+            }
             case Job::Restore:
                 editor.open(nullptr);
                 copy(text,j.code==0?L"Original sound restored.":j.code==1?L"Nothing changed.":L"Couldn’t finish. Try removing Phase again.");

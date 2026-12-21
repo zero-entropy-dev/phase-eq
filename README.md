@@ -13,6 +13,7 @@ A free equaliser for all sound on Windows. Native x64 and ARM64, 0.2 MB, no Equa
 - A and B: keep two versions and switch while music plays.
 - Ctrl+V pastes Equalizer APO text, such as an [AutoEq](https://github.com/jaakkopasanen/AutoEq) correction.
 - Each device keeps its own sound. It stays on after closing and restarting.
+- It only goes online when you click **Check for updates**.
 
 ## Before you install
 
