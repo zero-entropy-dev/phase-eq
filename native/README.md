@@ -20,6 +20,7 @@ Use [Zig 0.15.2](https://ziglang.org/download/) and the [Windows headers](../aud
 - **Volume:** drag the bar beside the graph, and the whole curve moves with it. Right-click returns it to 0.
 - **Cancel:** right-click during a drag, or in a menu or box.
 - **Paste:** Ctrl+V reads Equalizer APO `Preamp` and `Filter` lines. Text it can't read exactly changes nothing.
+- **The light** beside the device name is green while Phase shapes the sound, grey while it waits for something to play, and amber when something needs a look. The line at the bottom only speaks up then.
 - **Keyboard:** Tab moves between controls. Left and Right pick a dot, Up and Down change it, and with Alt held they change pitch and width. B turns EQ on or off, and Ctrl+1 and Ctrl+2 pick A or B. F1, or pointing at **?**, lists the shortcuts.
 
 ## Installing

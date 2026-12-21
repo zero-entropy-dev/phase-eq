@@ -208,7 +208,15 @@ struct App {
         if(editor.rejected)return L"Reconnecting";
         if(!editor.linked)return editor.id[0] && !editor.stuck?L"Set up":L"Preview";
         if(editor.blocked())return L"Fix";
-        return editor.enabled?L"EQ on":editor.canToggle()?L"EQ off":L"EQ flat";
+        return editor.enabled?L"EQ on":L"EQ off";
+    }
+    // The light by the device name: bright while Phase shapes the sound, dim while it waits for something to play.
+    bool light(UINT32& colour) const {
+        if(!editor.linked || !editor.enabled)return false;
+        if(editor.worried()){colour=paint_.warn;return true;}
+        if(editor.health==Health::Running){colour=paint_.second;return true;}
+        if(editor.health==Health::Idle){colour=paint_.rail;return true;}
+        return false;
     }
     void arrange() {
         wchar_t text[TextMax],a[32],pitch[24];
@@ -219,13 +227,17 @@ struct App {
         const double powerX=right-powerW,sidesX=powerX-10-2*sideW;
         const wchar_t* deviceName=editor.device[0]?editor.device:L"No device";
         const double room=sidesX-14-18;
-        double deviceW=wide(deviceName,strong)+42,soundW=wide(editor.title(),plain)+(editor.clean()?58:72);
+        wchar_t now[TextMax];
+        editor.status(now);
+        const bool quiet=editor.routine();
+        double deviceW=wide(deviceName,strong)+(editor.linked?56:42),soundW=wide(editor.title(),plain)+(editor.clean()?58:72);
         if(deviceW+soundW>room) {
             const double half=room*.52;
             if(deviceW>half)deviceW=fmax(half,room-soundW);
             soundW=fmin(soundW,room-deviceW);
         }
-        swprintf(text,TextMax,L"%ls\nClick to play through something else.",deviceName);
+        if(quiet && editor.enabled)swprintf(text,TextMax,L"%ls\n%ls\nClick to play through something else.",deviceName,now);
+        else swprintf(text,TextMax,L"%ls\nClick to play through something else.",deviceName);
         put(DeviceItem,{14,10,deviceW,32},L"Device",deviceName,text,!locked);
         swprintf(text,TextMax,L"%ls%ls",editor.title(),editor.clean()?L"":L", changes not saved");
         wchar_t tip[320];
@@ -266,14 +278,15 @@ struct App {
             Editor::hertz(b.hz,pitch);
             fw=76;x-=fw;put(PitchField,{x,y,fw,fh},L"Pitch",pitch,L"Pitch (frequency). Low is bass, high is treble.\nClick to type, or hold Alt and drag the dot or press Left or Right.",!locked);
         }
-        editor.status(text);
+        copy(text,now);
         put(HelpItem,{14,y+2,24,24},L"Shortcuts",L"",L"Shortcuts");
         constexpr double from=46;
         double space=x-from-12;
         const bool offer=editor.canUndoNotice && editor.canUndo(false);
         if(offer)space-=48;
-        const double sw=fmin(wide(text,small),fmax(space,20));
-        put(StatusItem,{from,h-43,sw,36},text,L"",wide(text,small)>space?text:L"",true,false);
+        // A routine status keeps its words for screen readers but isn't drawn.
+        const double sw=quiet?10:fmin(wide(text,small),fmax(space,20));
+        put(StatusItem,{from,h-43,sw,36},text,L"",!quiet && wide(text,small)>space?text:L"",true,false);
         if(offer)put(UndoItem,{from+sw+6,y+2,42,24},L"Undo",L"",L"Ctrl+Z");
         for(unsigned i=0;i<curve.count;++i) {
             const Point d=curve.handle(i);
@@ -444,7 +457,10 @@ struct App {
         wchar_t text[TextMax];
         if(Item* i=item(DeviceItem)) {
             const UINT32 over=state(*i,paint_.panel);
-            say(i->value,strong,{i->at.x+12,i->at.y,i->at.w-38,i->at.h},over?over:paint_.ink);
+            const double lead=editor.linked?14:0;
+            UINT32 lit;
+            if(light(lit))on->FillEllipse({{float(i->at.x+15),float(i->at.y+i->at.h/2)},3.5f,3.5f},paint(lit));
+            say(i->value,strong,{i->at.x+12+lead,i->at.y,i->at.w-38-lead,i->at.h},over?over:paint_.ink);
             chevron(i->at,over?over:paint_.second);
         }
         if(Item* i=item(SoundItem)) {
@@ -551,6 +567,8 @@ struct App {
         static const int fields[]={PitchField,LoudField,SharpField,VolumeField};
         for(int id:fields)if(Item* i=item(id)) {
             const bool hot=hover==id && i->enabled && editing!=id;
+            // The volume number only shows once it's moved, or while it's being changed.
+            if(id==VolumeField && editor.volume()==0 && !hot && editing!=id && !c.sliding && !(showFocus && focus==id))continue;
             if(hot || editing==id){block(i->at,5,editing==id?paint_.base:paint_.hot);ring(i->at,5,editing==id?paint_.accent:paint_.rail);}
             if(editing==id)continue;
             const UINT32 colour=hot && paint_.contrast?paint_.onSelect:id!=VolumeField?paint_.ink:
@@ -575,7 +593,7 @@ struct App {
             const bool hot=hover==HelpItem || (tipShown && tipFor==HelpItem);
             say(L"?",middle,i->at,hot?paint_.ink:paint_.soft,hot || paint_.contrast?1:.65f);
         }
-        if(Item* i=item(StatusItem))say(i->name,small,i->at,editor.worried()?paint_.warn:paint_.soft,1,true);
+        if(Item* i=item(StatusItem))if(!editor.routine())say(i->name,small,i->at,editor.worried()?paint_.warn:paint_.soft,1,true);
         if(Item* i=item(UndoItem)){const UINT32 over=state(*i,paint_.panel);say(L"Undo",middle,i->at,over?over:paint_.second);}
         if(showFocus && !editing && focus!=GraphItem)if(Item* i=item(focus))ring({i->at.x-2,i->at.y-2,i->at.w+4,i->at.h+4},8,paint_.accent,1.5f);
         if(showFocus && focus==GraphItem && !curve.count)ring(graph->at,9,paint_.accent,1.5f);

@@ -421,6 +421,12 @@ public:
             default:swprintf(out,TextMax,L"Version %ls is saved, but Phase can’t tell if Windows is using it.",side);
         }
     }
+    // Nothing in the status line needs reading: the EQ is working, waiting for sound, or off by choice.
+    // The light by the device name says it instead.
+    bool routine() const {
+        return !notice[0] && !rejected && !stuck && id[0] && linked && !blocked() && !elsewhere[0] &&
+            (!enabled || health==Health::Running || health==Health::Idle);
+    }
     // Windows will refuse the engine the next time its audio starts. Removing another EQ can do this.
     bool blocked() const {return linked && health==Health::Blocked;}
     // True when something needs the person's attention, not just a progress note.
