@@ -8,8 +8,7 @@ A free equaliser for all sound on Windows. Native x64 and ARM64, 0.2 MB, no Equa
 
 ## Use
 
-- Pull the line to add a dot. Drag it up or down, Alt-drag to move it, scroll to widen it. Right-click cancels.
-- Pull either end for bass or treble.
+- Alt-drag moves a dot, scrolling widens it, right-click cancels.
 - The side bar sets volume, −24 to +12 dB, with a [limiter](audio/README.md#the-limiter).
 - A and B: keep two versions and switch while music plays.
 - Ctrl+V pastes Equalizer APO text, such as an [AutoEq](https://github.com/jaakkopasanen/AutoEq) correction.
