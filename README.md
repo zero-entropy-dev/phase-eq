@@ -4,7 +4,7 @@
 
 ![Phase EQ shaping a pair of headphones: a curve with five dots, the bass and treble raised](app.png)
 
-**This is an early test version, with no download yet.** It has run every day on one ARM64 laptop, with Equalizer APO removed, through its speakers and Bluetooth headphones. It has not been tried on an Intel or AMD PC. To try it now, [build the installer from source](native/README.md).
+**[Download the 0.7.2 beta](https://github.com/zero-entropy-dev/phase-eq/releases/tag/0.7.2).** It has run every day on one ARM64 laptop, with Equalizer APO removed, through its speakers and Bluetooth headphones. It has not yet been tried on an Intel or AMD PC's sound hardware, so please [say how it went](https://github.com/zero-entropy-dev/phase-eq/issues). Uninstalling puts your sound back.
 
 ## What it does
 

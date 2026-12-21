@@ -29,7 +29,7 @@ It shares saved sounds with the C# editor. Use one of them at a time: each refus
 
 ## The installer
 
-After the checks pass, `./native/Package.ps1` makes `bin/installer/PhaseEQ-arm64.msi`. Add `-X64` for the other one. Each is about 0.2 MB, works offline and needs nothing else. Building one installs nothing. **Installing, setup and removal pass on clean GitHub machines of both kinds, but those have no real sound device. Don’t give it to anyone yet.**
+After the checks pass, `./native/Package.ps1` makes `bin/installer/PhaseEQ-arm64.msi`. Add `-X64` for the other one. Each is about 0.2 MB, works offline and needs nothing else. Building one installs nothing. **Installing, setup and removal pass on clean GitHub machines of both kinds, but those have no real sound device.** Real sound has been checked on one ARM64 laptop only, so 0.7.2 is released as a beta.
 
 1. The app installs for one person, without asking for an administrator. Then it opens.
 2. The app offers to set up the engine. It says what will change, and Windows asks for permission once.
