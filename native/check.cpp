@@ -101,6 +101,15 @@ static void gestures() {
     check(c.wheel({60,30},1) && near(c.bands[0].q,1.15,1e-12),"the wheel sharpens");
     for(int i=0;i<100;++i)c.wheel({60,30},1);
     check(c.bands[0].q==10,"sharpness has a limit");
+    c.wheel({60,30},-1,true);check(near(c.bands[0].q,10/pow(1.15,.2),1e-12),"Shift scrolls in finer steps");
+    // The width drawn on the graph is where the sound itself has really fallen to half.
+    static const double widths[]={.25,1,10};
+    for(double q:widths) {
+        Curve d=one(6);
+        check(d.replace({1000,6,q,Bell}) || d.bands[0].q==q,"set the width");
+        const double by=d.reaches(0);
+        check(near(d.alone(0,1000*by),3,.1) && near(d.alone(0,1000/by),3,.1),"the drawn width is the real one");
+    }
     check(c.nudge(0,1,false) && c.bands[0].db==.5 && c.nudge(0,-1,true) && near(c.bands[0].db,.4,1e-12),"arrow keys change loudness");
     check(c.nudge(1,0,false) && near(c.bands[0].hz,1000*pow(2,.5/6),1e-9),"arrow keys change pitch");
     check(c.press(c.handle(0),false,false,false) && !c.nudge(0,1,false) && !c.wheel({60,30},1),"keys and wheel wait for a drag");

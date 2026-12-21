@@ -15,7 +15,7 @@ Use [Zig 0.15.2](https://ziglang.org/download/) and the [Windows headers](../aud
 
 - **Add a dot:** pull the line, right-click it, or press Insert.
 - **Remove a dot:** right-click it, or press Delete. Ctrl+Z undoes.
-- **Change a dot:** drag for loudness, Alt-drag for pitch, scroll for width. Shift is finer. Click a number below the graph to type it.
+- **Change a dot:** drag for loudness, Alt-drag for pitch, scroll for width. The shaded strip shows how much of the sound it moves. Shift is finer. Click a number below the graph to type it.
 - **Bass and treble:** pull either end of the line. Alt-drag sideways moves where it starts.
 - **Volume:** drag the bar beside the graph, and the whole curve moves with it. Right-click returns it to 0.
 - **Cancel:** right-click during a drag, or in a menu or box.

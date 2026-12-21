@@ -426,6 +426,14 @@ static void pictures(App& app,Pretend& pc,const wchar_t* folder) {
     app.editor.choosePreset(3);app.curve.selected=1;
     app.curve.replace({104.76,-2.66,.75});app.editor.edited();app.editor.apply();look();picture(app,folder,L"2-working",804,521,1);
     app.ghost=true;picture(app,folder,L"3-pull",804,521,1.5f);app.ghost=false;
+    {
+        // A flat dot, where only the width marks can show what scrolling did.
+        const Settings was=app.curve.settings();const int chosen=app.curve.selected;
+        app.curve.load(Settings{});app.curve.add(1000);app.hover=SharpField;
+        app.curve.replace({1000,0,.25});picture(app,folder,L"31-widest",804,521,1);
+        app.curve.replace({1000,0,10});picture(app,folder,L"32-narrowest",804,521,1);
+        app.curve.load(was);app.curve.selected=chosen;app.hover=None;
+    }
     app.hover=LoudField;app.focus=LoudField;app.showFocus=true;picture(app,folder,L"4-keyboard",804,521,1);app.hover=None;app.showFocus=false;app.focus=GraphItem;
     app.editor.removeDot(0);app.editor.apply();picture(app,folder,L"5-undo",804,521,1);
     app.editor.toggle();look();picture(app,folder,L"6-off",804,521,1);app.editor.toggle();

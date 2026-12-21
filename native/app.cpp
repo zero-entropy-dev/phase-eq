@@ -29,7 +29,7 @@ constexpr bool onTop(int id){return isRow(id) || (id>=MenuPanel && id<=AskYes);}
 
 // What the "?" in the corner lists. Only the most useful ones: the full set was a wall of text.
 struct Shortcut { const wchar_t *what,*how; };
-const Shortcut shortcuts[]={{L"Add a dot",L"Pull the line"},{L"Pick a dot",L"← →"},{L"Louder or quieter",L"↑ ↓"},{L"Change pitch",L"Alt+drag"},{L"Change sharpness",L"Scroll over a dot"},
+const Shortcut shortcuts[]={{L"Add a dot",L"Pull the line"},{L"Pick a dot",L"← →"},{L"Louder or quieter",L"↑ ↓"},{L"Change pitch",L"Alt+drag"},{L"Wider or narrower",L"Scroll over a dot"},
     {L"Cancel or reset",L"Right-click"},{L"EQ on or off",L"B"},{L"Compare A and B",L"Ctrl+1, Ctrl+2"},{L"Undo",L"Ctrl+Z"}};
 
 template<class T> void drop(T*& p){if(p){p->Release();p=nullptr;}}
@@ -270,9 +270,9 @@ struct App {
         if(curve.selected>=0) {
             const Band b=curve.bands[curve.selected];
             swprintf(a,32,L"Q %.2f",b.q);
-            fw=58;x-=fw;put(SharpField,{x,y,fw,fh},L"Sharpness",a,b.kind!=Bell?
-                L"Sharpness (Q). Higher makes a steeper step.\nClick to type, scroll over the dot, or press Alt+Up or Alt+Down.":
-                L"Sharpness (Q). Higher changes a narrower slice of the sound.\nClick to type, scroll over the dot, or press Alt+Up or Alt+Down.",!locked);
+            fw=58;x-=fw;put(SharpField,{x,y,fw,fh},L"Width",a,b.kind!=Bell?
+                L"Width (Q). Higher makes a steeper step.\nClick to type, scroll over the dot, or press Alt+Up or Alt+Down.":
+                L"Width (Q). Higher is narrower, so it changes less of the sound.\nClick to type, scroll over the dot, or press Alt+Up or Alt+Down.",!locked);
             decibelText(b.db,a);
             fw=68;x-=fw;put(LoudField,{x,y,fw,fh},L"Loudness",a,L"Loudness (gain). Above 0 is louder, below 0 is quieter.\nClick to type, drag the dot, or press Up or Down.",!locked);
             Editor::hertz(b.hz,pitch);
@@ -293,8 +293,8 @@ struct App {
             Editor::hertz(curve.bands[i].hz,pitch);decibelText(curve.bands[i].db,a);
             const unsigned kind=curve.bands[i].kind;
             swprintf(text,TextMax,L"Dot %u of %u, %ls%ls",i+1,curve.count,pitch,kind==Low?L" and everything below":kind==High?L" and everything above":L"");
-            if(kind==Bell)swprintf(tip,320,L"%ls   %ls   Q %.2f\nDrag up or down. Hold Alt to change pitch.\nRight-click for more.",pitch,a,curve.bands[i].q);
-            else swprintf(tip,320,L"All the %ls, %ls %ls   %ls\nDrag up or down. Hold Alt and drag sideways to change where it starts.\nRight-click for more.",
+            if(kind==Bell)swprintf(tip,320,L"%ls   %ls   Q %.2f\nDrag up or down. Scroll to make it wider or narrower.\nHold Alt to change pitch. Right-click for more.",pitch,a,curve.bands[i].q);
+            else swprintf(tip,320,L"All the %ls, %ls %ls   %ls\nDrag up or down. Scroll for a steeper step.\nHold Alt and drag sideways to change where it starts.\nRight-click for more.",
                 kind==Low?L"bass":L"treble",kind==Low?L"below":L"above",pitch,a);
             put(Dot+int(i),{d.x-11,d.y-11,22,22},text,a,tip,!locked,false);
         }
@@ -515,6 +515,16 @@ struct App {
             say(text,centred,{c.area.x+c.area.w-136,bottom-20,132,16},paint_.soft,.8f);
         }
         on->PushAxisAlignedClip({float(c.area.x-12),float(c.area.y-12),float(c.area.x+c.area.w+12),float(bottom+12)},D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        // How much of the sound the selected dot moves. A flat dot has no shape to show it,
+        // so without this, scrolling would change its width and nothing on the graph.
+        if(c.selected>=0) {
+            const unsigned s=unsigned(c.selected);
+            const double hz=c.bands[s].hz,by=c.reaches(s);
+            const float edges[]={float(fmax(c.x(hz/by),c.area.x)),float(fmin(c.x(hz*by),c.area.x+c.area.w))};
+            const bool hot=c.dragging || hover==SharpField || editing==SharpField || (inside && hover==GraphItem && c.hit(mouse)==c.selected);
+            on->FillRectangle({edges[0],float(c.area.y),edges[1],float(bottom)},paint(paint_.second,hot?.10f:.05f));
+            for(float edge:edges)on->DrawLine({edge,float(c.area.y)},{edge,float(bottom)},paint(paint_.second,hot?.7f:.28f),1);
+        }
         // The dot follows the whole curve. Show what the selected one does by itself as well.
         HRESULT hr=S_OK;
         if(c.selected>=0 && (c.count>1 || c.bands[c.selected].kind!=Bell)) {
@@ -889,7 +899,7 @@ struct App {
                 const Band b=curve.bands[menuDot];
                 m.add(CmdRemove,L"Remove dot\tDelete");
                 m.add(CmdResetDb,L"Reset loudness\tDouble-click",b.db!=0);
-                m.add(CmdResetQ,L"Reset sharpness",b.q!=plainQ(b.kind));
+                m.add(CmdResetQ,L"Reset width",b.q!=plainQ(b.kind));
                 m.rule();
                 m.add(CmdKind+Bell,L"Change just around here\tBell",true,b.kind==Bell);
                 m.add(CmdKind+Low,L"Change all the bass\tLow shelf",true,b.kind==Low);
@@ -1153,7 +1163,7 @@ struct App {
             Band b=curve.bands[curve.selected];
             (id==PitchField?b.hz:id==LoudField?b.db:b.q)=v;
             if(!number || !same(b,clamp(b))) {
-                editor.say(id==PitchField?L"Pitch goes from 20 to 20,000 Hz.":id==LoudField?L"Loudness goes from −12 to +12 dB.":L"Sharpness goes from 0.25 to 10.");
+                editor.say(id==PitchField?L"Pitch goes from 20 to 20,000 Hz.":id==LoudField?L"Loudness goes from −12 to +12 dB.":L"Width (Q) goes from 0.25 to 10.");
                 return false;
             }
             curve.replace(b);
@@ -1652,7 +1662,7 @@ struct App {
                     return 0;
                 }
                 if(locked || editing || asking || busy())return 0;
-                if(id==GraphItem){if(curve.wheel(p,notches))touched(true);}
+                if(id==GraphItem){if(curve.wheel(p,notches,w&MK_SHIFT))touched(true);}
                 else if(id>=PitchField && id<=VolumeSlider) {
                     // Touchpads send many small steps. Wait for a whole one.
                     wheelLeft+=notches;

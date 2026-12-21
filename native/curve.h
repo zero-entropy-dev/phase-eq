@@ -158,6 +158,8 @@ struct Curve {
         Plan one;
         return prepare(one,p,GraphRate) && one.count?decibels(one.filters[0],hz,GraphRate):0;
     }
+    // How far a dot reaches either side of its pitch, as a ratio. A bell has fallen to half its loudness there.
+    double reaches(unsigned i) const {const double half=.5/bands[i].q;return half+sqrt(half*half+1);}
     double x(double hz) const {return area.x+area.w*log10(hz/20)/3;}
     double hz(double px) const {return 20*pow(1000,clamp((px-area.x)/area.w,0,1));}
     double y(double db) const {return area.y+area.h*(1-db/range)/2;}
@@ -251,13 +253,13 @@ struct Curve {
         if(dragging || pulling || chosen>=0)selected=chosen;
         dragging=pulling=false;
     }
-    bool wheel(Point p,double notches) {
+    bool wheel(Point p,double notches,bool precise=false) {
         if(dragging || pulling)return false;
         const int h=hit(p);
         if(h>=0)selected=h;
         if(selected<0)return false;
         Band next=bands[selected];
-        next.q*=pow(1.15,clamp(notches,-20,20));
+        next.q*=pow(1.15,clamp(notches,-20,20)*(precise?.2:1));
         return set(next);
     }
     bool nudge(int pitch,int loudness,bool precise,int sharpness=0) {
