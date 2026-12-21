@@ -1,55 +1,31 @@
-# Native engine
+# The audio engine
 
-[Phase EQ](../README.md) uses a Windows Audio Processing Object (APO). The editor prepares a curve and writes settings for the selected output. The [APO](apo.cpp) prepares filter coefficients outside the audio callback. The [DSP](engine.h) skips zero-gain filters, blends changes over 20 ms and catches peaks that would distort.
+[Phase EQ](../README.md)'s sound runs inside Windows as an audio effect (an APO), so it keeps working with the window closed. [apo.cpp](apo.cpp) talks to Windows. [engine.h](engine.h) has the filters: up to 16 bells and shelves, the volume, a limiter and 20 ms fades between sounds.
 
-## Run the lab
+## Building and testing
 
-Use Windows, PowerShell 7, the .NET 8 Desktop SDK and [Zig 0.15.2](https://ziglang.org/download/). Supply a directory containing Microsoft's [Windows SDK headers](https://github.com/microsoft/win32metadata/tree/main/generation/WinSDK/RecompiledIdlHeaders/um) for `audioenginebaseapo.h`, `audiomediatype.h`, `audioengineextensionapo.h` and `mmdeviceapi.h`.
-
-From the repository root, set the two example paths to match your toolchain.
+Use PowerShell 7, the .NET 8 SDK, [Zig 0.15.2](https://ziglang.org/download/), and these four of [Microsoft's Windows headers](https://github.com/microsoft/win32metadata/tree/main/generation/WinSDK/RecompiledIdlHeaders/um) in one folder: `audioenginebaseapo.h`, `audiomediatype.h`, `audioengineextensionapo.h` and `mmdeviceapi.h`.
 
 ```powershell
-$compiler = 'C:\tools\zig\zig.exe'
-$headers = 'C:\tools\aposdk'
-./audio/Check.ps1 -Compiler $compiler -Headers $headers -X64
+./audio/Check.ps1 -Compiler 'C:\tools\zig\zig.exe' -Headers 'C:\tools\aposdk'
 ```
 
-Omit `-X64` for native ARM64. The command builds the editor, effect and test hosts. It exercises simulated devices, temporary settings and generated audio. It does not install the engine or start playback. [TestGuest.ps1](TestGuest.ps1) also runs separately without a guest.
-
-The tests check a 1 kHz adjustment against a higher reference tone. If the whole signal gets quieter, the reference moves too. This catches a gain change masquerading as a working filter.
+Add `-X64` for Intel and AMD. The tests use made-up devices and generated sound, and install and play nothing. Each filter is measured against a second tone outside it, so a plain drop in volume can't pass as EQ.
 
 ## The limiter
 
-A boost can push loud music past full scale, where Windows cuts the tops off. The limiter in [engine.h](engine.h) turns the sound down just enough instead, on all channels together. It holds for 25 ms, then recovers over about 150 ms. It adds no delay, so the first instant of a peak is still bent.
+When a boost pushes loud music past full scale, the limiter turns it down just enough instead of letting it distort. It works on all channels together and adds no delay. Flat sound passes through untouched.
 
-It only works after a curve. Flat sound passes through bit for bit, even if an app sends it too loud.
+On a made-up loud mix at +12 dB, its distortion stayed 25 dB below the music, against 10 dB for plain clipping. Loud music can't get much louder: that mix gained only 3.5 dB. Quiet music gets the whole boost. [check.cpp](check.cpp) prints these figures.
 
-On a made-up loud mix with +6 dB of bass, the limiter's distortion was 35 dB below the music. Plain clipping was 17 dB below. **It can't make loud music louder.** That mix came out about 4 dB quieter on average than the full boost would be. With 6 dB of space left in the music, almost the whole boost came through.
+## The saved sound
 
-The volume goes up to +12 dB from 0.7.2. Another made-up loud mix, with a drum, came out 3.4 dB louder at +6 and only 3.5 dB louder at +12. The change to its sound stayed 25 dB below the music, against 10 dB for plain clipping at +12. Quiet sound gets the whole boost. [check.cpp](check.cpp) prints these figures. Nobody has judged +12 by ear yet.
+Each device stores its sound as bytes: `PEQ1`, the number of dots, the volume, then pitch, loudness and width for each dot. If any dot is a shelf, it starts `PEQ2` and ends with one byte per dot for its kind. Engines before 0.7 ignore `PEQ2`, and engines before 0.7.2 ignore a volume above +6 dB, so the app updates the engine first.
 
-## The sound it reads
+## Setup
 
-Phase stores a sound as bytes on the output: `PEQ1`, the number of dots, the volume, then pitch, loudness and sharpness for each dot. If any dot is a shelf, the bytes start with `PEQ2` and end with one more byte per dot for its kind. **An engine from before 0.7 ignores `PEQ2` and keeps its last sound**, so the app has to update the engine first. An engine from before 0.7.2 does the same with a volume above +6 dB. Shelves use the standard cookbook formulas and are half-way up at their own pitch, which Equalizer APO's text format calls `LSC` and `HSC`.
+The app runs [Attach.ps1](Attach.ps1) as administrator, from a folder only administrators can change. It puts Phase in each device's stream effect slot and leaves the maker's other effects alone. Where Equalizer APO runs, Phase takes its place. One undo record in `%ProgramData%\Phase EQ` is written before anything changes, so undo can recover from a crash at any step. It puts Equalizer APO back, or the maker's effect if Equalizer APO has since gone. `-AllowUnsigned` turns on the Windows setting for unsigned effects, and the app passes it only after asking. Undo turns the setting off again unless it was already on or something else needs it. [TestAttach.ps1](TestAttach.ps1) rehearses all of this on a made-up device.
 
-## System integration is experimental
+Setup leaves a device unchanged if enhancements are off, it has no effect settings, its effects are chained in a way setup doesn't handle, or Equalizer APO is only partly set up there.
 
-The Windows Driver Kit is optional for the offline engine tests. Packaging uses [PackageLab.ps1](PackageLab.ps1) and a WDK tree under `obj/wdk/c`. See the [isolated virtual speaker trial](Guest.md) for the unsigned test packages.
-
-**Keep the device experiments off everyday machines.** `Listen.ps1` and `Attach.ps1` are development tools. They can replace system effects, interrupt playback and leave persistent changes. They require administrator approval. Do not weaken Windows audio protection to run them.
-
-`Attach.ps1` does not need Equalizer APO. It puts Phase in the output's stream effect slot and leaves the maker's later effects alone. If Equalizer APO already runs on that output, Phase takes its place and the maker's last effect returns to its own slot. That slot is emptied if Equalizer APO recorded it as empty. Undo restores the earlier values, or empties a slot that was empty. If Equalizer APO has been uninstalled since, Undo leaves the maker's effects there instead and says so. [TestAttach.ps1](TestAttach.ps1) rehearses all three cases on a made-up output.
-
-`-Stage Attach` starts with one output. `-Stage Add -RestartAudio` then covers every other output that can take Phase, connected or not, with one break in the sound. It skips the hands-free half of Bluetooth headsets. Name one with `-Endpoint` if it must succeed. An output that fails is put back and the others carry on. One undo record lists every output and is written before each one changes, so Undo recovers a crash at any step. Switching outputs afterwards changes no setup. The editor runs only the copy of this script beside the engine, where administrators alone can change it. Adding has registered Phase on several real outputs of one ARM64 laptop, all previously set up with Equalizer APO. Undo has put them all back on that laptop, with Equalizer APO still installed.
-
-Setup without Equalizer APO has run on one ARM64 laptop. On its speakers, Phase matched the same steps made in the test sound within 0.03 dB. **Headphones and x64 hardware have not been tried that way.**
-
-`-Stage Setup` is what the [installed app](../native/README.md#the-installer) runs. It attaches, adds the other outputs, or updates the engine, whichever is needed. `-AllowUnsigned` lets it turn on the Windows setting for unsigned effects. The app passes that only after asking. Undo puts the old value back, unless something else changed it or another unsigned effect needs it. `-Forget` also removes Phase's own notes.
-
-Undo acts as an administrator on its record in `%ProgramData%\Phase EQ`. Windows lets anyone create files there, so setup closes that folder to everyone else, and refuses a folder or record that an administrator didn't make.
-
-Setup refuses an output, without changing it, when:
-
-- Windows does not accept unsigned audio effects and `-AllowUnsigned` is missing, or enhancements are off.
-- The output chains several effects per slot, uses only the older effect slots or has no effect settings.
-- Equalizer APO is only partly set up there, or did not record the maker's last effect.
+Real sound has been checked on one ARM64 laptop's speakers and Bluetooth headphones. Run `Attach.ps1` and `Listen.ps1` by hand only on a test PC.
