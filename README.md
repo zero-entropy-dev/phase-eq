@@ -46,3 +46,7 @@ The editor can preview curves and copy filters without an engine. On a configure
 - [Native tests](audio/README.md) · Build the engine and measure its response without changing a playback device.
 
 When reporting an issue, include the Windows build, CPU architecture, output model, audio engine and steps to reproduce. Leave out device IDs and personal paths.
+
+## Licence
+
+Phase EQ is free software under the [GNU General Public License, version 3](LICENSE). You may use, change and share it, including for money. Anyone who passes on a copy, changed or not, must pass on its source under the same licence.
