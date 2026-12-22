@@ -866,7 +866,7 @@ struct App {
             for(unsigned i=0;i<devices.count;++i) {
                 const Device& d=devices.list[i];
                 Row& r=m.add(CmdDevice+int(i),d.name,!d.away,!wcscmp(d.id,editor.id));
-                if(d.away)copy(r.keys,L"Not connected");
+                if(d.away || d.playing)copy(r.keys,d.away?L"Not connected":L"Playing");
             }
             m.rule();
             if(pc->removable())m.add(CmdRestore,L"Remove Phase…");

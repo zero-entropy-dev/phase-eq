@@ -2,6 +2,8 @@
 #include <mmdeviceapi.h>
 #include <audiopolicy.h>
 #include <propsys.h>
+#include <devicetopology.h>
+#include <powrprof.h>
 #include <winhttp.h>
 #include "editor.h"
 #include "setup.h"
@@ -63,6 +65,18 @@ inline void shortName(wchar_t* name) {
         }
     }
 }
+// "Speakers (StormBox)" becomes "StormBox". A name someone chose in Windows stays whole.
+inline void productName(wchar_t* name) {
+    const size_t n=wcslen(name);
+    static const wchar_t* const kinds[]={L"Speakers (",L"Headphones (",L"Headset ("};
+    for(const wchar_t* kind:kinds) {
+        const size_t m=wcslen(kind);
+        if(n<m+2 || wcsncmp(name,kind,m) || name[n-1]!=L')')continue;
+        name[n-1]=0;
+        memmove(name,name+m,(n-m)*sizeof *name);
+        return;
+    }
+}
 // Whether two full names are one device. On another USB port, "Speakers (Box)" becomes "Speakers (2- Box)".
 inline bool sameDevice(const wchar_t* a,const wchar_t* b) {
     const auto inner=[](const wchar_t* s) {
@@ -94,8 +108,8 @@ public:
     }
     void label(const wchar_t* id,wchar_t (&name)[TextMax]) override {
         Com<IMMDevice> device;
-        if(get(id,&device))nameOf(device.p,id,name);else kind(id,name);
-        shortName(name);
+        if(get(id,&device)){nameOf(device.p,id,name);plainName(device.p,name);}
+        else {kind(id,name);shortName(name);}
     }
     bool read(const wchar_t* id,BYTE (&data)[BytesMax],unsigned& size) override {
         Com<IPropertyStore> store;
@@ -167,7 +181,7 @@ public:
             Device& d=found.list[found.count];
             if(FAILED(devices->Item(i,&device)) || !idOf(device.p,d.id))continue;
             nameOf(device.p,d.id,full[found.count]);
-            copy(d.name,full[found.count]);shortName(d.name);
+            copy(d.name,full[found.count]);plainName(device.p,d.name);
             d.away=false;++found.count;
         }
         // Two devices with the same short name keep the long ones, to tell them apart.
@@ -175,6 +189,7 @@ public:
         for(unsigned i=0;i<found.count;++i)for(unsigned j=0;j<found.count;++j)twins[i]|=i!=j && !wcscmp(found.list[i].name,found.list[j].name);
         for(unsigned i=0;i<found.count;++i)if(twins[i])copy(found.list[i].name,full[i]);
         playing(now);
+        for(unsigned i=0;i<found.count;++i)found.list[i].playing=!wcscmp(found.list[i].id,now);
         const auto before=[&](const Device& a,const Device& b){
             const bool x=!wcscmp(a.id,now),y=!wcscmp(b.id,now);
             return x!=y?x:_wcsicmp(a.name,b.name)<0;
@@ -193,8 +208,8 @@ public:
                 Com<IMMDevice> device;
                 Device& d=found.list[found.count];
                 if(FAILED(gone->Item(i,&device)) || !idOf(device.p,d.id) || !on(d.id))continue;
-                nameOf(device.p,d.id,d.name);shortName(d.name);
-                d.away=true;++found.count;
+                nameOf(device.p,d.id,d.name);plainName(device.p,d.name);
+                d.away=true;d.playing=false;++found.count;
             }
         sort(here);
         return true;
@@ -215,7 +230,7 @@ public:
             Device& d=found.list[found.count];
             if(FAILED(gone->Item(i,&device)) || !idOf(device.p,d.id) || !wcscmp(d.id,id))continue;
             nameOf(device.p,d.id,d.name);
-            d.away=true;
+            d.away=true;d.playing=false;
             if(sameDevice(name,d.name))++found.count;
         }
     }
@@ -395,6 +410,57 @@ private:
             copy(name,value.pwszVal);
         PropVariantClear(&value);
         if(!name[0])kind(id,name);
+    }
+    // The name to show. It says which speakers are the laptop's own and which are something else.
+    static void plainName(IMMDevice* device,wchar_t (&name)[TextMax]) {
+        Com<IPropertyStore> store;
+        if(SUCCEEDED(device->OpenPropertyStore(STGM_READ,&store))) {
+            if(bluetooth(store.p)){productName(name);return;}
+            if(!wcsncmp(name,L"Speakers (",10) && inComputer(store.p) && laptop() && builtIn(device)){copy(name,L"Laptop speakers");return;}
+        }
+        shortName(name);
+    }
+    // Some sound chips carry Bluetooth themselves. The second key still names the Bluetooth device then.
+    static bool bluetooth(IPropertyStore* store) {
+        static const PROPERTYKEY keys[]={{{0xa45c254e,0xdf1c,0x4efd,{0x80,0x20,0x67,0xd1,0x46,0xa8,0x50,0xe0}},24},
+            {{0xb3f8fa53,0x0004,0x438e,{0x90,0x03,0x51,0xa4,0x6e,0x13,0x9b,0xfc}},39}};
+        bool is=false;
+        for(const PROPERTYKEY& key:keys) {
+            PROPVARIANT value={};
+            if(SUCCEEDED(store->GetValue(key,&value)) && value.vt==VT_LPWSTR && value.pwszVal)
+                is|=!wcsncmp(value.pwszVal,L"BTH",3) || wcsstr(value.pwszVal,L"}.BTH");
+            PropVariantClear(&value);
+        }
+        return is;
+    }
+    // Windows gives everything inside the computer this one container.
+    static bool inComputer(IPropertyStore* store) {
+        constexpr PROPERTYKEY key={{0x8c7ed206,0x3f8a,0x4827,{0xb3,0xab,0xae,0x9e,0x1f,0xae,0xfc,0x6c}},2};
+        constexpr GUID computer={0,0,0,{0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff}};
+        PROPVARIANT value={};
+        const bool is=SUCCEEDED(store->GetValue(key,&value)) && value.vt==VT_CLSID && value.puuid && IsEqualGUID(*value.puuid,computer);
+        PropVariantClear(&value);
+        return is;
+    }
+    static bool laptop() {return PowerDeterminePlatformRoleEx(POWER_PLATFORM_ROLE_V2)==PlatformRoleMobile;}
+    // No socket involved: with one, "Speakers" could be anything plugged in. Qualcomm's driver says
+    // "jack" for its built-in speakers, with a connection that is no kind of plug.
+    static bool builtIn(IMMDevice* device) {
+        Com<IDeviceTopology> topology;
+        Com<IConnector> mine,other;
+        Com<IPart> part;
+        Com<IKsJackDescription> jack;
+        UINT n=0;
+        if(FAILED(device->Activate(__uuidof(IDeviceTopology),CLSCTX_ALL,nullptr,(void**)&topology)) || FAILED(topology->GetConnector(0,&mine)) ||
+            FAILED(mine->GetConnectedTo(&other)) || FAILED(other->QueryInterface(__uuidof(IPart),(void**)&part)) ||
+            FAILED(part->Activate(CLSCTX_ALL,__uuidof(IKsJackDescription),(void**)&jack)) || FAILED(jack->GetJackCount(&n)) || !n)return false;
+        while(n-->0) {
+            KSJACK_DESCRIPTION d={};
+            if(FAILED(jack->GetJackDescription(n,&d)))return false;
+            const bool plugless=d.PortConnection==ePortConnJack && (d.ConnectionType==eConnTypeAtapiInternal || d.ConnectionType==eConnTypeOtherAnalog);
+            if(d.PortConnection!=ePortConnIntegratedDevice && !plugless)return false;
+        }
+        return true;
     }
     static void kind(const wchar_t* id,wchar_t (&name)[TextMax]) {
         wchar_t path[320];

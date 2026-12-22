@@ -4,6 +4,7 @@
 
 - **Your sound comes back with your device.** Windows can take headphones for new ones after you pair them again or use another USB port. Phase EQ now recognises them by name and puts their old sound back.
 - **New devices are easier to set up.** When Windows switches to a device Phase EQ hasn't seen, the window goes there too and shows **Set up**.
+- **Clearer device names.** A laptop's own speakers are now called **Laptop speakers**, Bluetooth devices go by their product name, and the list marks the one that's playing.
 
 Installing 0.7.4 replaces older versions and keeps your sounds.
 
@@ -11,8 +12,8 @@ Installing 0.7.4 replaces older versions and keeps your sounds.
 
 | Your PC | Installer |
 | --- | --- |
-| Most PCs (Intel or AMD) | **PhaseEQ-0.7.4-x64.msi** |
-| Windows on ARM (Snapdragon) | **PhaseEQ-0.7.4-arm64.msi** |
+| Most PCs (Intel or AMD) | **[PhaseEQ-0.7.4-x64.msi](https://github.com/zero-entropy-dev/phase-eq/releases/download/0.7.4/PhaseEQ-0.7.4-x64.msi)** |
+| Windows on ARM (Snapdragon) | **[PhaseEQ-0.7.4-arm64.msi](https://github.com/zero-entropy-dev/phase-eq/releases/download/0.7.4/PhaseEQ-0.7.4-arm64.msi)** |
 
 Not sure? Look under **Settings › System › About › System type**.
 
@@ -26,6 +27,6 @@ Phase EQ takes over from Equalizer APO on the devices it uses. Uninstalling puts
 
 ## Beta
 
-Tested every day on an ARM64 laptop, through speakers and Bluetooth headphones. Not yet tried on Intel or AMD sound hardware. If you try it, [say how it went](https://github.com/zero-entropy-dev/phase-eq/issues): your PC, your speakers or headphones, and whether the sound changed.
+Tested every day on an ARM64 laptop, through speakers and Bluetooth headphones. Not yet tried on Intel or AMD sound hardware. If you try it, [tell me how it went](https://github.com/zero-entropy-dev/phase-eq/issues/new?template=feedback.yml), good or bad.
 
 `SHA256SUMS.txt` lists the installers' fingerprints. Free software under the GNU GPL, version 3. Source: this repository at tag `0.7.4`.

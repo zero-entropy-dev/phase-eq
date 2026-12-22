@@ -25,7 +25,7 @@ try {
     foreach($file in 'audio/Attach.ps1','native/setup.rc'){Copy-Item -LiteralPath $file -Destination $parts -Force}
     $flags+='-fno-threadsafe-statics','-Wall','-Wno-unknown-pragmas'
     $window=@('native/app.cpp','native/app.rc',"$parts/setup.rc",'-municode','-ld2d1','-ldwrite','-ldwmapi','-luser32','-lgdi32','-lole32','-luuid',
-        '-lcrypt32','-ladvapi32','-lshell32','-loleaut32','-luiautomationcore','-lwinhttp')
+        '-lcrypt32','-ladvapi32','-lshell32','-loleaut32','-luiautomationcore','-lwinhttp','-lpowrprof')
     & $Compiler c++ @flags native/check.cpp -lcrypt32 -o "$output/CheckCurve.exe"
     if($LASTEXITCODE){throw 'Curve test build failed'}
     & $Compiler c++ @flags @window '-Wl,--subsystem,windows' -o "$output/PhaseEQ.Native.exe"

@@ -65,7 +65,7 @@ struct Pretend final: System {
         found.count=0;
         for(int away=0;away<2;++away)for(const One& d:devices)if(d.connected==!away && (d.connected || d.ready)) {
             Device& to=found.list[found.count++];
-            copy(to.id,d.id);copy(to.name,d.name);to.away=away!=0;
+            copy(to.id,d.id);copy(to.name,d.name);to.away=away!=0;to.playing=!away && now>=0 && &d==&devices[now];
         }
         return true;
     }

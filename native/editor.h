@@ -33,7 +33,7 @@ inline ULONGLONG fingerprint(const void* data,size_t size) {
 }
 
 enum class Health { Unknown, Idle, Running, Waiting, SwitchedOff, NotUsed, Lost, Blocked };
-struct Device { wchar_t id[IdMax],name[TextMax]; bool away; }; // Away: Windows remembers it but it isn't connected.
+struct Device { wchar_t id[IdMax],name[TextMax]; bool away,playing; }; // Away: Windows remembers it but it isn't connected.
 struct Devices { unsigned count=0; Device list[64]; };
 
 // Every question about the PC, and every change to it. See pc.h and the tests.

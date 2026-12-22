@@ -1,0 +1,24 @@
+name: How did it go?
+description: It worked, it didn't, or something is missing.
+body:
+  - type: dropdown
+    id: result
+    attributes:
+      label: Did the sound change?
+      options: ["Yes", "No", "It didn't install or set up", "Something else"]
+    validations:
+      required: true
+  - type: input
+    id: pc
+    attributes:
+      label: Your PC
+      placeholder: Windows 11, Intel or AMD or ARM
+  - type: input
+    id: device
+    attributes:
+      label: Speakers or headphones
+      placeholder: Sony WH-1000XM3 over Bluetooth
+  - type: textarea
+    id: more
+    attributes:
+      label: What happened?

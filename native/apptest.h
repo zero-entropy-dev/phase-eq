@@ -369,6 +369,9 @@ static void drive(App& app,Pretend& pc) {
     {int gone=0;const int plays=pc.plays;
     while(gone<int(app.menu.count) && !wcsstr(app.menu.rows[gone].text,L"Headphones"))++gone;
     need(gone<int(app.menu.count) && row(L"Headphones")<0 && !wcscmp(app.menu.rows[gone].keys,L"Not connected"),"and say why");
+    int here=0,marked=0;
+    for(int i=0;i<int(app.menu.count);++i)if(!wcscmp(app.menu.rows[i].keys,L"Playing")){here=i;++marked;}
+    need(marked==1 && !wcscmp(app.menu.rows[here].text,L"Speakers"),"only the one that is playing says so");
     click(RowItem+gone);pump(app);need(pc.plays==plays && !wcscmp(app.editor.device,L"Speakers"),"and can't be picked");}
     if(app.menu.count)send(WM_KEYDOWN,VK_ESCAPE);
     pc.devices[0].connected=true;
@@ -410,6 +413,9 @@ static void drive(App& app,Pretend& pc) {
         {L"Headphones (Box)",L"Speakers (Box)"},{L"Speakers (2 Box)",L"Speakers (Box)"},{L"this device",L"this device"},{L"",L""}};
     for(const auto& p:pairs)need(sameDevice(p[0],p[1]) && sameDevice(p[1],p[0]),"the same device by its full name");
     for(const auto& p:strangers)need(!sameDevice(p[0],p[1]) && !sameDevice(p[1],p[0]),"not the same device");
+    static const wchar_t* const products[][2]={{L"Speakers (StormBox Micro 3)",L"StormBox Micro 3"},{L"Headphones (Buds (2))",L"Buds (2)"},
+        {L"Kitchen (StormBox)",L"Kitchen (StormBox)"},{L"Speakers",L"Speakers"},{L"Speakers ()",L"Speakers ()"}};
+    for(const auto& p:products){wchar_t shown[TextMax];copy(shown,p[0]);productName(shown);need(!wcscmp(shown,p[1]),"a Bluetooth device goes by its own name");}
 
     // As the installer opens it, on a PC that has never had Phase.
     for(auto& d:pc.devices)d.ready=false;
@@ -836,7 +842,7 @@ int wmain(int count,wchar_t** words) {
         for(int pass=0;pass<2;++pass) {
             if(pass)mine.sift(all);
             printf("%s, %.0f ms\n",pass?"SHOWN":"KNOWN",now()-from);
-            for(unsigned i=0;i<all.count;++i)printf("  %s%ls\n",all.list[i].away?"(not connected) ":"",all.list[i].name);
+            for(unsigned i=0;i<all.count;++i)printf("  %s%s%ls\n",all.list[i].away?"(not connected) ":"",all.list[i].playing?"(playing) ":"",all.list[i].name);
         }
         // Which of them would get its sound from which, if they came back now.
         static Devices was;
