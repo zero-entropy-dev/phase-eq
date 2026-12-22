@@ -322,6 +322,13 @@ static void drive(App& app,Pretend& pc) {
     click(SideB);need(app.editor.isB && !app.editor.kept,"B");click(SideA);need(!app.editor.isB && app.editor.kept,"A");
     const bool on=app.editor.enabled;
     click(PowerItem);need(on && !app.editor.enabled && !wcscmp(app.powerText(),L"EQ off"),"EQ off");click(PowerItem);need(app.editor.enabled,"EQ on");
+    click(FlatItem);
+    need(!wcscmp(app.editor.title(),L"Flat") && !app.item(FlatItem) && app.item(UndoItem) && !wcscmp(status(),L"Set to flat."),"the Flat button clears it and goes away");
+    click(UndoItem);need(app.editor.kept && !wcscmp(app.editor.title(),L"Late night") && c.bands[3].hz==1000 && app.item(FlatItem),"Undo brings back the sound, its name and the button");
+    app.focus=FlatItem;send(WM_KEYDOWN,VK_RETURN);need(!app.item(FlatItem) && app.focus==SoundItem,"Enter works it, and the keyboard moves along");
+    app.editor.undo(false);app.touched();app.focus=GraphItem;
+    app.openBox(NameField);need(!app.item(FlatItem),"it makes room for typing a name");SendMessageW(app.box,WM_KEYDOWN,VK_ESCAPE,0);need(app.item(FlatItem),"and returns");
+    app.showFocus=false;
     puts("PASS saving, loading, A and B, and the EQ switch");
 
     // A saved sound's own page: right-click, the dots at its end, or Right.
@@ -357,6 +364,14 @@ static void drive(App& app,Pretend& pc) {
     need(!wcscmp(app.editor.device,L"Speakers") && pc.now==1 && pc.plays==1 && wcsstr(status(),L"Now playing on Speakers") && wcsstr(menuText,L"[x]Headphones (WH-1000XM3)|"),"one click switches the device and the sound");
     need(wcsstr(menuText,L"Dock & Monitor") && wcsstr(menuText,L"Remove Phase"),"the list is plain");
     need(questions==1 && !pc.adds,"without asking anything");
+    pc.devices[0].connected=false;click(DeviceItem);pump(app);row(L"");
+    need(wcsstr(menuText,L"[-]Headphones (WH-1000XM3)|"),"headphones that are switched off are greyed out");
+    {int gone=0;const int plays=pc.plays;
+    while(gone<int(app.menu.count) && !wcsstr(app.menu.rows[gone].text,L"Headphones"))++gone;
+    need(gone<int(app.menu.count) && row(L"Headphones")<0 && !wcscmp(app.menu.rows[gone].keys,L"Not connected"),"and say why");
+    click(RowItem+gone);pump(app);need(pc.plays==plays && !wcscmp(app.editor.device,L"Speakers"),"and can't be picked");}
+    if(app.menu.count)send(WM_KEYDOWN,VK_ESCAPE);
+    pc.devices[0].connected=true;
     pc.playFails=true;device(L"Headphones");
     need(wcsstr(status(),L"Pick it in Windows") && pc.now==1,"a switch Windows ignores is admitted");pc.playFails=false;
 
@@ -476,7 +491,8 @@ static void pictures(App& app,Pretend& pc,const wchar_t* folder) {
     app.editor.say(L"");
     shot(L"17-sound-menu",SoundItem,nullptr,int(PresetCount)+2,804,521,1);
     shot(L"18-sound-menu-smallest",SoundItem,nullptr,2,MinWidth,MinHeight,1);
-    pc.list(app.devices);shot(L"19-device-menu",DeviceItem,nullptr,1,804,521,1);
+    pc.devices[1].connected=false;pc.list(app.devices);pc.devices[1].connected=true;
+    shot(L"19-device-menu",DeviceItem,nullptr,1,804,521,1);
     app.keys=false;app.menuFor(SoundItem);app.build(SoundItem,1);app.showMenu(SoundItem);app.menu.current=1;picture(app,folder,L"20-saved-page",804,521,1);app.closeMenu();
     app.asking=true;copy(app.askTitle,L"Set up Phase on Headphones (WH-1000XM3) and your other devices?");copy(app.askYes,L"Allow and set up");
     copy(app.askBody,wcsstr(asked,L"\n\n")+2);
@@ -729,6 +745,21 @@ int wmain(int count,wchar_t** words) {
         wchar_t why[TextMax];
         const bool no=real.refusal(words[2],why);
         printf("%s%ls%s%s\n",no?"REFUSED ":"READY",no?why:L"",real.accepts()?", unsigned effects allowed":"",real.stale()?", engine differs":"");
+        return 0;
+    }
+    if(!wcscmp(words[1],L"devices")) {
+        // The device menu as this PC would show it. Reads the person's own sounds and changes nothing.
+        need(SUCCEEDED(CoInitializeEx(nullptr,COINIT_MULTITHREADED)),"COM");
+        static Windows real;
+        static Editor mine;
+        static Devices all;
+        const double from=now();
+        need(real.list(all) && mine.library.open(nullptr),"a list");
+        for(int pass=0;pass<2;++pass) {
+            if(pass)mine.sift(all);
+            printf("%s, %.0f ms\n",pass?"SHOWN":"KNOWN",now()-from);
+            for(unsigned i=0;i<all.count;++i)printf("  %s%ls\n",all.list[i].away?"(not connected) ":"",all.list[i].name);
+        }
         return 0;
     }
     if(!wcscmp(words[1],L"online")) {

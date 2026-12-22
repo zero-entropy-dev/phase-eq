@@ -154,7 +154,7 @@ public:
             if(FAILED(devices->Item(i,&device)) || !idOf(device.p,d.id))continue;
             nameOf(device.p,d.id,full[found.count]);
             copy(d.name,full[found.count]);shortName(d.name);
-            ++found.count;
+            d.away=false;++found.count;
         }
         // Two devices with the same short name keep the long ones, to tell them apart.
         bool twins[32]={};
@@ -165,9 +165,24 @@ public:
             const bool x=!wcscmp(a.id,now),y=!wcscmp(b.id,now);
             return x!=y?x:_wcsicmp(a.name,b.name)<0;
         };
-        for(unsigned i=1;i<found.count;++i)for(unsigned j=i;j && before(found.list[j],found.list[j-1]);--j) {
-            const Device t=found.list[j];found.list[j]=found.list[j-1];found.list[j-1]=t;
-        }
+        const auto sort=[&](unsigned first) {
+            for(unsigned i=first+1;i<found.count;++i)for(unsigned j=i;j>first && before(found.list[j],found.list[j-1]);--j) {
+                const Device t=found.list[j];found.list[j]=found.list[j-1];found.list[j-1]=t;
+            }
+        };
+        sort(0);
+        // Then those that are switched off or unplugged but have Phase.
+        const unsigned here=found.count;
+        Com<IMMDeviceCollection> gone;
+        if(SUCCEEDED(all->EnumAudioEndpoints(eRender,DEVICE_STATE_NOTPRESENT|DEVICE_STATE_UNPLUGGED,&gone)) && SUCCEEDED(gone->GetCount(&n)))
+            for(UINT i=0;i<n && found.count<sizeof found.list/sizeof *found.list;++i) {
+                Com<IMMDevice> device;
+                Device& d=found.list[found.count];
+                if(FAILED(gone->Item(i,&device)) || !idOf(device.p,d.id) || !on(d.id))continue;
+                nameOf(device.p,d.id,d.name);shortName(d.name);
+                d.away=true;++found.count;
+            }
+        sort(here);
         return true;
     }
     // The device for calls is left alone. Believe Windows' answer, not the undocumented call.

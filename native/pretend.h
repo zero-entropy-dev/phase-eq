@@ -63,7 +63,10 @@ struct Pretend final: System {
     bool sounding(const wchar_t* id) override {return music && now>=0 && find(id)==&devices[now];}
     bool list(Devices& found) override {
         found.count=0;
-        for(const One& d:devices)if(d.connected){Device& to=found.list[found.count++];copy(to.id,d.id);copy(to.name,d.name);}
+        for(int away=0;away<2;++away)for(const One& d:devices)if(d.connected==!away && (d.connected || d.ready)) {
+            Device& to=found.list[found.count++];
+            copy(to.id,d.id);copy(to.name,d.name);to.away=away!=0;
+        }
         return true;
     }
     bool play(const wchar_t* id) override {

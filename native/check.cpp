@@ -613,6 +613,41 @@ static void receive() {
     clear();
     puts("PASS 201 sounds and a session, both ways, byte for byte with the C# editor");
 }
+static void flattening() {
+    clear();
+    Pretend pc;
+    Editor& e=fresh(pc);
+    check(!e.canFlatten(),"nothing to clear at first");
+    e.choosePreset(1);e.saveAs(L"Films",true);
+    const Settings films=e.curve.settings();
+    e.compare(true);e.choosePreset(3);
+    const Settings other=e.curve.settings();
+    e.compare(false);
+    check(e.canFlatten(),"a saved sound can be cleared");
+    e.flatten();
+    check(!wcscmp(e.title(),L"Flat") && !e.canFlatten() && e.canUndoNotice && !e.enabled && holds(pc,0,e.curve.settings())==false,"one click is flat, on the device too");
+    check(e.undo(false) && e.kept && !wcscmp(e.title(),L"Films") && e.clean() && e.curve.settings().is(films),"Undo brings back the sound and its name");
+    e.apply();check(holds(pc,0,films),"and the device plays it");
+    check(e.undo(true) && !e.kept && !wcscmp(e.title(),L"Flat"),"Redo clears both, so saving can't put flat over Films");e.apply();
+    check(e.undo(false) && e.kept && !wcscmp(e.name,L"Films"),"and back again");e.apply();
+    e.flatten();e.curve.nudge(0,1,false);e.edited();e.apply();
+    check(e.undo(false) && !e.kept && e.undo(false) && e.curve.settings().is(films),"after another edit the sound still comes back");e.apply();
+    e.chooseSaved({L"Films",films});e.flatten();e.saveAs(L"Nothing",true);
+    check(!e.canFlatten() && e.undo(false) && !wcscmp(e.name,L"Nothing"),"a name given since is not replaced");e.apply();
+    e.compare(true);check(e.curve.settings().is(other),"B was never touched");
+    e.curve.volume(-5);e.edited();e.flatten();check(e.volume()==0 && e.curve.settings().flat(),"the volume goes back too");
+
+    // Devices that are switched off. Only those with a sound of their own are worth listing.
+    static Devices d;
+    e.choosePreset(1);e.saveDraft();
+    e.show(pc.devices[1].id);
+    pc.devices[0].connected=pc.devices[1].connected=false;
+    pc.list(d);check(d.count==3 && !d.list[0].away && d.list[1].away && d.list[2].away,"connected ones come first");
+    e.sift(d);check(d.count==2 && !wcscmp(d.list[1].id,pc.devices[0].id) && d.list[1].away,"one never used is left out");
+    copy(pc.devices[2].name,pc.devices[0].name);
+    pc.list(d);e.sift(d);check(d.count==1 && !d.list[0].away,"and so is an old copy of one that is connected");
+    puts("PASS one click to flat, and devices that are switched off");
+}
 static void updates() {
 #define PHASE_ENTRY(v) "<entry><id>tag:github.com,2008:Repository/1500957910/" v "</id></entry>"
     Version v;
@@ -633,7 +668,7 @@ int main(int count,char** words) {
     MultiByteToWideChar(CP_ACP,0,words[1],-1,folder,MAX_PATH);
     CreateDirectoryW(folder,nullptr);
     if(count>2){if(!strcmp(words[2],"give"))give();else receive();return 0;}
-    maths();gestures();adding();volumes();shelving();pasting();saving();editing();comparing();devices();updates();
+    maths();gestures();adding();volumes();shelving();pasting();saving();editing();comparing();devices();flattening();updates();
     clear();
     return 0;
 }

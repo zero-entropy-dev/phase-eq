@@ -55,7 +55,7 @@ struct Node final: IRawElementProviderSimple, IRawElementProviderFragment, IRawE
     HRESULT STDMETHODCALLTYPE GetPatternProvider(PATTERNID pattern,IUnknown** out) override {
         *out=nullptr;
         const bool side=id==SideA || id==SideB,power=id==PowerItem && app.editor.linked && !app.editor.blocked();
-        const bool has=pattern==UIA_InvokePatternId?id==DeviceItem || id==SoundItem || id==UndoItem || id==HelpItem || row() || reply() || (id==PowerItem && !power):
+        const bool has=pattern==UIA_InvokePatternId?id==DeviceItem || id==SoundItem || id==FlatItem || id==UndoItem || id==HelpItem || row() || reply() || (id==PowerItem && !power):
             pattern==UIA_TogglePatternId?side || power || ticked():
             pattern==UIA_ValuePatternId?field() || id==DeviceItem || id==SoundItem || id==GraphItem:
             pattern==UIA_RangeValuePatternId?range():false;

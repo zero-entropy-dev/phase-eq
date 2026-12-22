@@ -16,7 +16,7 @@ using namespace phase;
 
 namespace {
 constexpr int MinWidth=520,MinHeight=340;
-enum { None, DeviceItem, SoundItem, SideA, SideB, PowerItem, GraphItem, PitchField, LoudField, SharpField, VolumeField, VolumeSlider, UndoItem, StatusItem, HelpItem, NameField, BoxMenu, WindowMenu,
+enum { None, DeviceItem, SoundItem, SideA, SideB, PowerItem, GraphItem, PitchField, LoudField, SharpField, VolumeField, VolumeSlider, FlatItem, UndoItem, StatusItem, HelpItem, NameField, BoxMenu, WindowMenu,
     MenuPanel,AskPanel, AskText, AskNo, AskYes, Dot=100, RowItem=1000 };
 enum { CmdRemove=1, CmdResetDb, CmdResetQ, CmdAdd, CmdUndo, CmdRedo, CmdClear, CmdCopy, CmdPaste, CmdSave, CmdSaveAs, CmdLevel, CmdRestore, CmdUpdate, CmdBack,
     CmdBoxCut, CmdBoxCopy, CmdBoxPaste, CmdBoxAll, CmdWindow, CmdWindowLast=CmdWindow+5, CmdKind=50, CmdPreset=100, CmdSaved=200, CmdDelete=500, CmdDevice=800, CmdRename=900 };
@@ -227,7 +227,9 @@ struct App {
         const double powerW=wide(powerText(),middle)+42,sideW=31;
         const double powerX=right-powerW,sidesX=powerX-10-2*sideW;
         const wchar_t* deviceName=editor.device[0]?editor.device:L"No device";
-        const double room=sidesX-14-18;
+        // Only there when there is something to clear, and not while a name is typed over it.
+        const double flatW=editor.canFlatten() && editing!=NameField?wide(L"Flat",plain)+24:0;
+        const double room=sidesX-14-18-(flatW>0?flatW+8:0);
         wchar_t now[TextMax];
         editor.status(now);
         const bool quiet=editor.routine();
@@ -245,6 +247,7 @@ struct App {
         swprintf(tip,320,editor.clean()?L"%ls\nClick for presets and your saved sounds.":editor.kept?
             L"%ls has changes you haven’t saved. Ctrl+S saves them.":L"Not saved yet. Click to save it or load another.",editor.title());
         put(SoundItem,{14+deviceW+8,10,soundW,32},L"Sound",text,tip,!locked);
+        if(flatW>0)put(FlatItem,{14+deviceW+8+soundW+8,10,flatW,32},L"Set to flat",L"",L"Set everything back to zero.\nCtrl+Z brings it back.",!locked);
         put(SideA,{sidesX,12,sideW,28},L"Version A",editor.isB?L"":L"Playing",L"Hear version A (Ctrl+1)",!locked);
         put(SideB,{sidesX+sideW,12,sideW,28},L"Version B",editor.isB?L"Playing":L"",
             editor.hasOther?L"Hear version B (Ctrl+2)":L"Make a second version to compare. It starts as a copy of A (Ctrl+2)",!locked);
@@ -472,6 +475,7 @@ struct App {
             if(!clean && editing!=NameField)on->FillEllipse({{float(i->at.x+i->at.w-33),float(i->at.y+i->at.h/2)},3,3},paint(over?over:paint_.accent));
             if(editing!=NameField)chevron(i->at,over?over:paint_.second);
         }
+        if(Item* i=item(FlatItem)){const UINT32 over=state(*i,paint_.panel);say(L"Flat",middle,i->at,over?over:paint_.second);}
         Item *sa=item(SideA),*sb=item(SideB);
         if(sa && sb) {
             block({sa->at.x-2,sa->at.y-2,2*sa->at.w+4,sa->at.h+4},7,paint_.panel);
@@ -726,7 +730,7 @@ struct App {
         arrange();
         int at=-1,order[16];
         unsigned n=0;
-        static const int all[]={GraphItem,PitchField,LoudField,SharpField,VolumeField,HelpItem,UndoItem,DeviceItem,SoundItem,SideA,SideB,PowerItem};
+        static const int all[]={GraphItem,PitchField,LoudField,SharpField,VolumeField,HelpItem,UndoItem,DeviceItem,SoundItem,FlatItem,SideA,SideB,PowerItem};
         for(int id:all)if(Item* i=item(id))if(i->enabled && i->focusable){if(id==focus)at=int(n);order[n++]=id;}
         if(n)moveFocus(order[(at+int(n)+(back?-1:1))%int(n)]);
     }
@@ -754,6 +758,11 @@ struct App {
                 else {Device d;copy(d.id,editor.id);copy(d.name,editor.device);start(Job::SetUp,&d);}
                 break;
             case PitchField:case LoudField:case SharpField:case VolumeField:openBox(id);break;
+            case FlatItem:
+                finishBox(true);editor.flatten();pulse();
+                if(focus==FlatItem)focus=SoundItem; // The button has done its work and goes away.
+                touched();access(SoundItem);
+                break;
             case UndoItem:command(CmdUndo);break;
             case HelpItem:showHelp();break;
             case GraphItem:moveFocus(GraphItem);break;
@@ -852,8 +861,12 @@ struct App {
         m.clear();
         wchar_t text[TextMax],pitch[24];
         if(id==DeviceItem) {
-            for(unsigned i=0;i<devices.count;++i)m.add(CmdDevice+int(i),devices.list[i].name,true,!wcscmp(devices.list[i].id,editor.id));
-            if(!devices.count)m.add(0,L"No speakers or headphones are connected",false);
+            if(!devices.count || devices.list[0].away)m.add(0,L"No speakers or headphones are connected",false);
+            for(unsigned i=0;i<devices.count;++i) {
+                const Device& d=devices.list[i];
+                Row& r=m.add(CmdDevice+int(i),d.name,!d.away,!wcscmp(d.id,editor.id));
+                if(d.away)copy(r.keys,L"Not connected");
+            }
             m.rule();
             if(pc->removable())m.add(CmdRestore,L"Remove Phase…");
             m.add(CmdUpdate,L"Check for updates");
@@ -951,7 +964,7 @@ struct App {
         hideTip();
         arrange();
         const int tick=menu.ticked();
-        if(keys){if(tick>=0)menu.current=tick;else menu.move(1);}
+        if(keys){if(tick>=0 && menu.rows[tick].enabled)menu.current=tick;else menu.move(1);}
         for(unsigned i=0;cmd && i<menu.count;++i)if(menu.rows[i].cmd==cmd)menu.current=int(i);
         menu.reveal(menu.current>=0?menu.current:tick);
         refresh();
@@ -1364,7 +1377,7 @@ struct App {
         job=nullptr;locked=false;
         switch(j.kind) {
             case Job::List:
-                devices=j.found;
+                devices=j.found;editor.sift(devices);
                 if(!j.ok){editor.say(L"Couldn’t get the list from Windows. Try again.");break;}
                 refresh();
                 menuFor(DeviceItem);

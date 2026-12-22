@@ -33,8 +33,8 @@ inline ULONGLONG fingerprint(const void* data,size_t size) {
 }
 
 enum class Health { Unknown, Idle, Running, Waiting, SwitchedOff, NotUsed, Lost, Blocked };
-struct Device { wchar_t id[IdMax],name[TextMax]; };
-struct Devices { unsigned count=0; Device list[32]; };
+struct Device { wchar_t id[IdMax],name[TextMax]; bool away; }; // Away: Windows remembers it but it isn't connected.
+struct Devices { unsigned count=0; Device list[64]; };
 
 // Every question about the PC, and every change to it. See pc.h and the tests.
 struct System {
@@ -48,7 +48,7 @@ struct System {
     virtual bool alive(DWORD process)=0;
     virtual bool sounding(const wchar_t* id)=0;
     // These can take a while. The window calls them away from its own thread.
-    virtual bool list(Devices& found)=0;
+    virtual bool list(Devices& found)=0;                         // Connected ones first, then those away.
     virtual bool play(const wchar_t* id)=0;
     virtual bool refusal(const wchar_t* id,wchar_t (&why)[TextMax])=0; // True when it can't be used.
     virtual bool add(const wchar_t* id,bool allow)=0;             // False when permission was declined.
@@ -107,7 +107,7 @@ public:
         if(now.is(previous))return false;
         const bool joined=(step && stepping && pc->ticks()-steppedAt<700) || (inDrag && (curve.dragging || curve.sliding || ending));
         if(!joined){undos->push(previous);redos->count=0;}
-        stepping=step;steppedAt=pc->ticks();
+        flatAt=0;stepping=step;steppedAt=pc->ticks();
         inDrag=curve.dragging || curve.sliding; // One slide of the volume is one undo, like a drag.
         previous=now;
         notice[0]=0;canUndoNotice=false;
@@ -135,6 +135,12 @@ public:
     bool undo(bool forward) {
         History &from=forward?*redos:*undos,&to=forward?*undos:*redos;
         if(!from.count || curve.dragging || curve.pulling)return false;
+        // Undoing Flat brings back the saved sound's name with its curve.
+        if(flatAt && undos->count+(forward?1:0)==flatAt) {
+            kept=!forward;copy(name,forward?L"":flattened.name);
+            if(!forward)saved=flattened.saved;
+            unsaved=true;
+        }
         to.push(previous);
         const Settings back=from.list[--from.count];
         const int was=curve.selected;
@@ -193,7 +199,7 @@ public:
         shown=previous=curve.settings();
         History* t=undos;undos=otherUndos;otherUndos=t;
         t=redos;redos=otherRedos;otherRedos=t;
-        stepping=false;notice[0]=0;canUndoNotice=false;
+        flatAt=0;stepping=false;notice[0]=0;canUndoNotice=false;
     }
 
     const wchar_t* preset() const {
@@ -217,6 +223,30 @@ public:
         name[0]=0;kept=false;
         use(s);
     }
+    // Windows remembers every device it ever saw. Of those away, keep the ones with a sound of
+    // their own, and leave out an older copy of one already listed.
+    void sift(Devices& d) const {
+        unsigned n=0;
+        for(unsigned i=0;i<d.count;++i) {
+            bool keep=true;
+            if(d.list[i].away) {
+                Draft was;
+                keep=library.restore(d.list[i].id,was)==Kept::Ok && (was.now.current.shaped() || (was.hasOther && was.other.current.shaped()));
+                for(unsigned k=0;keep && k<n;++k)keep=wcscmp(d.list[k].name,d.list[i].name)!=0;
+            }
+            if(keep){if(n!=i)d.list[n]=d.list[i];++n;}
+        }
+        d.count=n;
+    }
+    // One click back to nothing, for the version that is playing.
+    bool canFlatten() const {return kept?curve.settings().shaped():preset()!=presets[0].name;}
+    void flatten() {
+        if(!canFlatten() || curve.dragging || curve.pulling)return;
+        const Side was=here();
+        choosePreset(0);
+        flattened=was;flatAt=was.kept?undos->count:0;
+        copy(notice,L"Set to flat.");canUndoNotice=true;
+    }
     void chooseSaved(const Entry& e) {
         copy(name,e.name);kept=true;saved=e.sound;
         use(e.sound);
@@ -226,6 +256,7 @@ public:
     bool save() {
         if(!kept)return false;
         const Settings now=curve.settings();
+        flatAt=0;
         switch(library.save(name,now,&saved)) {
             case Library::Saved::Ok:saved=now;unsaved=true;say(L"Saved.");break;
             case Library::Saved::Changed:say(L"This sound was changed in another window. Save it under a new name.");break;
@@ -240,7 +271,7 @@ public:
         if(old && !replace)return false;
         const auto done=library.save(old?old->name:as,now,old?&old->sound:nullptr);
         if(done!=Library::Saved::Ok){say(L"Couldn’t save. Try again.");return true;}
-        copy(name,old?old->name:as);kept=true;saved=now;unsaved=true;
+        copy(name,old?old->name:as);kept=true;saved=now;unsaved=true;flatAt=0;
         swprintf(notice,TextMax,L"Saved “%ls”.",name);canUndoNotice=false;
         return true;
     }
@@ -249,6 +280,7 @@ public:
         wchar_t gone[NameMax];
         copy(gone,which);
         if(library.forget(gone)!=Library::Saved::Ok){say(L"Couldn’t delete that sound.");return;}
+        flatAt=0;
         if(mine){name[0]=0;kept=false;unsaved=true;}
         swprintf(notice,TextMax,L"Deleted “%ls”.",gone);canUndoNotice=false;
     }
@@ -260,6 +292,7 @@ public:
         if(done==Library::Saved::Taken)return false;
         if(done!=Library::Saved::Ok){say(L"Couldn’t rename that sound.");return true;}
         const auto mine=[&](const wchar_t* n){return CompareStringOrdinal(was,-1,n,-1,TRUE)==CSTR_EQUAL;};
+        flatAt=0;
         if(kept && mine(name)){copy(name,as);unsaved=true;}
         if(hasOther && other.kept && mine(other.name)){copy(other.name,as);unsaved=true;}
         swprintf(notice,TextMax,L"Renamed to “%ls”.",as);canUndoNotice=false;
@@ -359,7 +392,7 @@ public:
         copy(id,target);
         device[0]=elsewhere[0]=notice[0]=0;
         linked=enabled=rejected=pending=unsaved=canUndoNotice=stuck=false;
-        health=Health::Unknown;suspect=0;written=0;expectedSize=0;
+        health=Health::Unknown;suspect=0;written=0;expectedSize=0;flatAt=0;
         if(id[0])pc->label(id,device);
         const bool ready=id[0] && pc->on(id);
         Draft d;
@@ -442,7 +475,8 @@ private:
     unsigned expectedSize=0,suspect=0;
     ULONGLONG written=0,steppedAt=0;
     Settings shown,previous,saved;
-    Side other;
+    Side other,flattened;  // What the Flat button replaced, and
+    unsigned flatAt=0;     // how many undo steps there were just after. 0 is none.
     History histories[4];
     History *undos=histories,*redos=histories+1,*otherUndos=histories+2,*otherRedos=histories+3;
     bool unsaved=false,stepping=false,inDrag=false,ending=false;
