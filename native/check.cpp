@@ -494,6 +494,11 @@ static void devices() {
     pc.now=1;settle(e,pc);pc.now=0;settle(e,pc);check(!wcscmp(e.id,pc.devices[0].id),"following resumes");
     pc.now=-1;settle(e,pc);check(!wcscmp(e.id,pc.devices[0].id),"no device at all changes nothing");pc.now=0;
 
+    // Something new is plugged in. The window goes there too, and nothing is lost on the way back.
+    pc.now=2;settle(e,pc);e.status(text);
+    check(!e.linked && !wcscmp(e.device,L"Dock & Monitor") && wcsstr(text,L"isn’t set up on Dock & Monitor"),"a new device shows that it needs setting up");
+    pc.now=0;settle(e,pc);check(e.linked && e.curve.settings().is(late) && holds(pc,0,late),"and going back finds the sound as it was");
+
     // The headphones drop out in the middle of an edit.
     pc.devices[0].connected=false;
     e.curve.nudge(0,1,false);e.edited();e.apply();
@@ -648,6 +653,64 @@ static void flattening() {
     pc.list(d);e.sift(d);check(d.count==1 && !d.list[0].away,"and so is an old copy of one that is connected");
     puts("PASS one click to flat, and devices that are switched off");
 }
+// Paired again, or in another USB port, the same headphones can come back under a new ID.
+static void returning() {
+    wchar_t text[TextMax];
+    const auto again=[](Pretend& pc,int was,int is){copy(pc.devices[is].name,pc.devices[was].name);pc.devices[was].connected=false;pc.devices[is].ready=true;pc.now=is;};
+    clear();
+    Pretend pc;
+    Editor& e=fresh(pc);
+    e.choosePreset(1);e.saveAs(L"Films",true);
+    const Settings films=e.curve.settings();
+    e.compare(true);e.choosePreset(3);const Settings other=e.curve.settings();e.compare(false);e.saveDraft();
+    again(pc,0,2);settle(e,pc);e.status(text);
+    check(!wcscmp(e.id,pc.devices[2].id) && e.linked && e.enabled && holds(pc,2,films) && e.kept && !wcscmp(e.title(),L"Films") && e.clean(),"the same headphones get their sound and its name back");
+    check(e.returned && wcsstr(text,L"with the sound it had before"),"and the window says so");
+    e.compare(true);check(e.curve.settings().is(other),"B comes along");e.compare(false);
+    e.flatten();e.saveDraft();
+    Editor& later=fresh(pc);
+    check(!later.returned && !later.enabled && !later.curve.settings().shaped(),"once cleared, it stays cleared");
+    pc.devices[0].connected=true;pc.devices[2].connected=false;pc.now=0;settle(later,pc);
+    check(later.curve.settings().is(films) && holds(pc,0,films),"the old one keeps its own");
+
+    // It also works when the app opens after the device came back.
+    clear();
+    Pretend next;
+    Editor& f=fresh(next);
+    f.choosePreset(3);const Settings electronic=f.curve.settings();f.saveDraft();
+    again(next,0,2);
+    Editor& reopened=fresh(next);
+    check(reopened.returned && holds(next,2,electronic),"opening the app later does the same");
+
+    // The latest sound wins when there are two old ones.
+    clear();
+    Pretend many;
+    copy(many.devices[1].name,many.devices[0].name);
+    Editor& g=fresh(many);
+    g.choosePreset(1);g.saveDraft();Sleep(20);
+    g.show(many.devices[1].id);g.choosePreset(2);const Settings clarity=g.curve.settings();g.saveDraft();
+    many.devices[1].connected=false;again(many,0,2);
+    Editor& latest=fresh(many);
+    check(latest.returned && holds(many,2,clarity),"the latest of several is used");
+
+    // What must never bring a sound along.
+    const auto nothing=[&](auto&& change,const char* what) {
+        clear();
+        Pretend p;
+        Editor& h=fresh(p);
+        h.choosePreset(1);h.saveDraft();
+        again(p,0,2);change(p,h);
+        const int writes=p.writes;
+        Editor& i=fresh(p);
+        check(!i.returned && p.writes==writes,what);
+    };
+    nothing([](Pretend& p,Editor&){p.devices[0].connected=true;},"two of the same, side by side, are two devices");
+    nothing([](Pretend& p,Editor&){copy(p.devices[2].name,L"Headphones (Another)");},"another name is another device");
+    nothing([](Pretend& p,Editor& h){p.devices[0].connected=true;h.toggle();h.saveDraft();check(h.bypassed,"EQ off");p.devices[0].connected=false;},"EQ that was off stays off");
+    nothing([](Pretend& p,Editor&){p.devices[2].ready=false;},"a device without Phase is left alone");
+    nothing([](Pretend& p,Editor&){Settings s;s.count=1;s.bands[0]={1000,4,1};p.devices[2].size=encode(s,p.devices[2].sound);},"a sound already on it is left alone");
+    puts("PASS a device that Windows takes for a new one gets its old sound back");
+}
 static void updates() {
 #define PHASE_ENTRY(v) "<entry><id>tag:github.com,2008:Repository/1500957910/" v "</id></entry>"
     Version v;
@@ -668,7 +731,7 @@ int main(int count,char** words) {
     MultiByteToWideChar(CP_ACP,0,words[1],-1,folder,MAX_PATH);
     CreateDirectoryW(folder,nullptr);
     if(count>2){if(!strcmp(words[2],"give"))give();else receive();return 0;}
-    maths();gestures();adding();volumes();shelving();pasting();saving();editing();comparing();devices();flattening();updates();
+    maths();gestures();adding();volumes();shelving();pasting();saving();editing();comparing();devices();flattening();returning();updates();
     clear();
     return 0;
 }

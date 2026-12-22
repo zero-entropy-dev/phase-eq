@@ -22,7 +22,7 @@ Use [Zig 0.15.2](https://ziglang.org/download/) and the [Windows headers](../aud
 - **Paste:** Ctrl+V reads Equalizer APO `Preamp` and `Filter` lines. Text it can't read exactly changes nothing.
 - **The light** beside the device name is green while Phase shapes the sound, grey while it waits for something to play, and amber when something needs a look. The line at the bottom only speaks up then.
 - **Flat:** one click sets the version you're on back to zero. Undo brings the sound and its name back.
-- **Devices** that are switched off or unplugged stay in the menu, greyed out, if they have a sound of their own.
+- **Devices** that are switched off or unplugged stay in the menu, greyed out, if they have a sound of their own. A new one shows **Set up** when Windows switches to it. If Windows takes an old device for a new one, such as after pairing again, it gets its old sound back.
 - **The window** opens where you left it, at the same size. If that screen has gone, it moves to one that's there.
 - **Updates:** the device menu has **Check for updates**. It reads GitHub's public list of releases and opens the download page if there is a newer one. Phase never goes online otherwise.
 - **Keyboard:** Tab moves between controls. Left and Right pick a dot, Up and Down change it, and with Alt held they change pitch and width. B turns EQ on or off, and Ctrl+1 and Ctrl+2 pick A or B. F1, or pointing at **?**, lists the shortcuts.

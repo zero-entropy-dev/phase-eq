@@ -263,6 +263,14 @@ public:
         });});
         return kept==Kept::Ok && !found?Kept::Missing:kept;
     }
+    // When a device's session was last saved. 0 is never.
+    ULONGLONG when(const wchar_t* id) const {
+        wchar_t path[MAX_PATH];
+        WIN32_FILE_ATTRIBUTE_DATA about;
+        session(id,path,false);
+        if(!GetFileAttributesExW(path,GetFileExInfoStandard,&about))return 0;
+        return ULONGLONG(about.ftLastWriteTime.dwHighDateTime)<<32|about.ftLastWriteTime.dwLowDateTime;
+    }
     bool remember(const wchar_t* id,const Draft& d) const {
         Text t;
         const auto rest=[&](const Side& s){

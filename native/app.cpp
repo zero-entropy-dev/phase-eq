@@ -1385,7 +1385,7 @@ struct App {
                 return;
             case Job::Play:
                 editor.picked(j.device.id,j.playing);
-                swprintf(text,TextMax,j.playing?L"Now playing on %ls.":L"EQ is on %ls. Pick it in Windows to hear it.",j.device.name);
+                swprintf(text,TextMax,j.playing?editor.returned?L"Now playing on %ls, with the sound it had before.":L"Now playing on %ls.":L"EQ is on %ls. Pick it in Windows to hear it.",j.device.name);
                 break;
             case Job::Update: {
                 static const unsigned numbers[]={PHASE_NUMBERS};
@@ -1414,11 +1414,12 @@ struct App {
                 else if(!editor.show(j.device.id))swprintf(text,TextMax,L"%ls is set up. It will show here once it reconnects.",j.device.name);
                 else {
                     editor.picked(j.device.id,j.playing);
-                    swprintf(text,TextMax,j.playing?L"Now playing on %ls.":L"EQ is on %ls. Pick it in Windows to hear it.",j.device.name);
+                    swprintf(text,TextMax,j.playing?editor.returned?L"Now playing on %ls, with the sound it had before.":L"Now playing on %ls.":L"EQ is on %ls. Pick it in Windows to hear it.",j.device.name);
                 }
                 break;
         }
         if(text[0])editor.say(text);
+        if(j.kind==Job::SetUp || j.kind==Job::Play)editor.returned=false; // Said once.
         access(DeviceItem);access(PowerItem);refresh();
     }
 

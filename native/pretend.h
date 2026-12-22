@@ -69,6 +69,13 @@ struct Pretend final: System {
         }
         return true;
     }
+    void former(const wchar_t* id,Devices& found) override {
+        found.count=0;
+        for(const One& d:devices)if(!d.connected && wcscmp(d.id,id) && !wcscmp(d.name,find(id)->name)) {
+            Device& to=found.list[found.count++];
+            copy(to.id,d.id);copy(to.name,d.name);to.away=true;
+        }
+    }
     bool play(const wchar_t* id) override {
         ++plays;
         if(playFails || !find(id))return false;

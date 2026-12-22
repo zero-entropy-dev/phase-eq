@@ -49,6 +49,7 @@ struct System {
     virtual bool sounding(const wchar_t* id)=0;
     // These can take a while. The window calls them away from its own thread.
     virtual bool list(Devices& found)=0;                         // Connected ones first, then those away.
+    virtual void former(const wchar_t* id,Devices& found)=0;      // The same device as Windows knew it before.
     virtual bool play(const wchar_t* id)=0;
     virtual bool refusal(const wchar_t* id,wchar_t (&why)[TextMax])=0; // True when it can't be used.
     virtual bool add(const wchar_t* id,bool allow)=0;             // False when permission was declined.
@@ -92,6 +93,7 @@ public:
     bool stuck=false;     // The device holds a sound this version can't read.
     bool pending=false;   // An edit is waiting to be written.
     bool canUndoNotice=false;
+    bool returned=false;  // Windows took this device for a new one, and its old sound is back.
     Health health=Health::Unknown;
 
     bool begin(System& system,const wchar_t* folder=nullptr) {
@@ -231,7 +233,7 @@ public:
             bool keep=true;
             if(d.list[i].away) {
                 Draft was;
-                keep=library.restore(d.list[i].id,was)==Kept::Ok && (was.now.current.shaped() || (was.hasOther && was.other.current.shaped()));
+                keep=library.restore(d.list[i].id,was)==Kept::Ok && worth(was);
                 for(unsigned k=0;keep && k<n;++k)keep=wcscmp(d.list[k].name,d.list[i].name)!=0;
             }
             if(keep){if(n!=i)d.list[n]=d.list[i];++n;}
@@ -373,7 +375,8 @@ public:
             return true;
         }
         if(pc->on(now))return show(now) || changed;
-        if(!linked && !rejected){saveDraft();open(nullptr);return true;}
+        // A new device. Go there too, so that its Set up button is in sight.
+        if(!rejected){saveDraft();open(nullptr);return true;}
         return changed;
     }
     // Another window may have changed this device while this one was in the background.
@@ -391,7 +394,7 @@ public:
         else if(!pc->playing(target))target[0]=0;
         copy(id,target);
         device[0]=elsewhere[0]=notice[0]=0;
-        linked=enabled=rejected=pending=unsaved=canUndoNotice=stuck=false;
+        linked=enabled=rejected=pending=unsaved=canUndoNotice=stuck=returned=false;
         health=Health::Unknown;suspect=0;written=0;expectedSize=0;flatAt=0;
         if(id[0])pc->label(id,device);
         const bool ready=id[0] && pc->on(id);
@@ -411,6 +414,8 @@ public:
                 linked=true;
             }
         }
+        const bool back=linked && !enabled && found==Kept::Missing && inherit(d);
+        hasDraft|=back;
         // What is playing wins over a draft that disagrees with it.
         if(hasDraft && enabled && !live.is(d.now.current))hasDraft=false;
         name[0]=0;kept=hasOther=isB=bypassed=false;
@@ -436,6 +441,13 @@ public:
         if(linked){wchar_t now[IdMax]=L"";poll(pc->playing(now)?now:L"");}
         // Bring a sound from an older version to the volume shown here.
         if(outdated && linked){const Settings now=curve.settings();write(&now);}
+        if(back) {
+            const Settings now=curve.settings();
+            unsaved=true;
+            if(!bypassed && now.shaped())returned=write(&now)==Wrote::Yes;
+            saveDraft(); // From here on it is this device's own.
+            if(returned)swprintf(notice,TextMax,L"%ls is back, with the sound it had before.",device);
+        }
     }
     // The line at the bottom of the window.
     void status(wchar_t (&out)[TextMax]) const {
@@ -482,6 +494,21 @@ private:
     bool unsaved=false,stepping=false,inDrag=false,ending=false;
     wchar_t waitingFor[IdMax]={},scratch[IdMax]={};
 
+    // Pairing again or another USB port can make Windows give a device a new ID. Find the sound
+    // it had under the old one, the latest if there are several.
+    bool inherit(Draft& d) const {
+        static Devices before;
+        pc->former(id,before);
+        ULONGLONG newest=0;
+        for(unsigned i=0;i<before.count;++i) {
+            Draft was;
+            const ULONGLONG at=library.when(before.list[i].id);
+            if(at<=newest || library.restore(before.list[i].id,was)!=Kept::Ok || !worth(was))continue;
+            newest=at;d=was;
+        }
+        return newest!=0;
+    }
+    static bool worth(const Draft& d){return d.now.current.shaped() || (d.hasOther && d.other.current.shaped());}
     static bool flat(const BYTE* data,unsigned size) {
         static const BYTE none[16]={'P','E','Q','1'};
         return !size || (size==16 && !memcmp(data,none,16));

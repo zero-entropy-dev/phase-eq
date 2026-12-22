@@ -10,7 +10,7 @@ if($Publish -and !$Tag){throw 'Publishing needs a tag'}
 
 $notes="$PSScriptRoot/release-notes.md"
 $text=Get-Content -LiteralPath $notes -Raw
-[void][IO.Directory]::CreateDirectory($To)
+[void](New-Item -ItemType Directory -Force $To)
 $files=foreach($arch in 'x64','arm64'){
     $name="PhaseEQ-$version-$arch.msi"
     if(!$text.Contains($name)){throw "release-notes.md doesn't mention $name. Update it for $version"}

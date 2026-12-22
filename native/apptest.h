@@ -395,6 +395,22 @@ static void drive(App& app,Pretend& pc) {
     click(PowerItem);pump(app);need(app.editor.linked && pc.devices[1].ready,"the Set up button sets up this device");
     need(!wcsstr(asked,L"safety setting"),"the Windows setting only comes up when it must change");
 
+    // The same speakers again, but new to Windows. They need setting up, and keep their sound.
+    app.editor.choosePreset(1);app.editor.saveDraft();
+    const Settings had=c.settings();
+    pc.devices[1].connected=false;copy(pc.devices[2].name,pc.devices[1].name);pc.now=2;
+    pc.clock+=1000;send(WM_TIMER,WatchTimer);
+    need(!app.editor.linked && !wcscmp(app.powerText(),L"Set up"),"a new device waits to be set up");
+    click(PowerItem);pump(app);
+    need(app.editor.linked && app.editor.enabled && c.settings().is(had) && wcsstr(status(),L"Now playing on Speakers, with the sound it had before"),"setup brings its old sound back and says so");
+    app.editor.flatten();app.editor.saveDraft();
+    copy(pc.devices[2].name,L"Dock & Monitor");pc.devices[2].size=0;pc.devices[1].connected=true;pc.now=1;
+    static const wchar_t* const pairs[][2]={{L"Speakers (USB Box)",L"Speakers (2- USB Box)"},{L"Speakers (3- USB Box)",L"Speakers (12- USB Box)"},{L"Headphones (WH-1000XM3)",L"Headphones (WH-1000XM3)"}};
+    static const wchar_t* const strangers[][2]={{L"Speakers",L"Speakers"},{L"Speakers (USB Box)",L"Speakers (USB Box 2)"},{L"Headphones (WH-1000XM3)",L"Headphones (WH-1000XM4)"},
+        {L"Headphones (Box)",L"Speakers (Box)"},{L"Speakers (2 Box)",L"Speakers (Box)"},{L"this device",L"this device"},{L"",L""}};
+    for(const auto& p:pairs)need(sameDevice(p[0],p[1]) && sameDevice(p[1],p[0]),"the same device by its full name");
+    for(const auto& p:strangers)need(!sameDevice(p[0],p[1]) && !sameDevice(p[1],p[0]),"not the same device");
+
     // As the installer opens it, on a PC that has never had Phase.
     for(auto& d:pc.devices)d.ready=false;
     pc.accepting=false;app.editor.open(nullptr);app.refresh();
@@ -821,6 +837,17 @@ int wmain(int count,wchar_t** words) {
             if(pass)mine.sift(all);
             printf("%s, %.0f ms\n",pass?"SHOWN":"KNOWN",now()-from);
             for(unsigned i=0;i<all.count;++i)printf("  %s%ls\n",all.list[i].away?"(not connected) ":"",all.list[i].name);
+        }
+        // Which of them would get its sound from which, if they came back now.
+        static Devices was;
+        real.list(all);
+        for(unsigned i=0;i<all.count;++i) {
+            const double start=now();
+            real.former(all.list[i].id,was);
+            const double took=now()-start;
+            unsigned sounds=0;
+            for(unsigned k=0;k<was.count;++k)sounds+=mine.library.when(was.list[k].id)!=0;
+            printf("FORMER of %ls (sound of its own: %s): %u, %u with a sound, %.0f ms\n",all.list[i].name,mine.library.when(all.list[i].id)?"yes":"no",was.count,sounds,took);
         }
         return 0;
     }

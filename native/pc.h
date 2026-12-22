@@ -63,6 +63,20 @@ inline void shortName(wchar_t* name) {
         }
     }
 }
+// Whether two full names are one device. On another USB port, "Speakers (Box)" becomes "Speakers (2- Box)".
+inline bool sameDevice(const wchar_t* a,const wchar_t* b) {
+    const auto inner=[](const wchar_t* s) {
+        const wchar_t* open=wcsstr(s,L" (");
+        if(!open)return (const wchar_t*)nullptr;
+        const wchar_t *from=open+2,*p=from;
+        while(*p>=L'0' && *p<=L'9')++p;
+        return p>from && p[0]==L'-' && p[1]==L' '?p+2:from;
+    };
+    const wchar_t *x=inner(a),*y=inner(b);
+    if(!x || !y)return false; // Too little to go on, such as "Speakers".
+    const wchar_t *i=wcsstr(a,L" ("),*j=wcsstr(b,L" (");
+    return i-a==j-b && !_wcsnicmp(a,b,size_t(i-a)) && !_wcsicmp(x,y);
+}
 
 class Windows final: public System {
 public:
@@ -184,6 +198,26 @@ public:
             }
         sort(here);
         return true;
+    }
+    // Only ones that aren't connected. Two of the same thing side by side are two devices.
+    void former(const wchar_t* id,Devices& found) override {
+        Com<IMMDeviceEnumerator> all;
+        Com<IMMDeviceCollection> gone;
+        Com<IMMDevice> mine;
+        UINT n=0;
+        wchar_t name[TextMax];
+        found.count=0;
+        if(!get(id,&mine) || !enumerator(&all) || FAILED(all->EnumAudioEndpoints(eRender,DEVICE_STATE_NOTPRESENT|DEVICE_STATE_UNPLUGGED,&gone)) ||
+            FAILED(gone->GetCount(&n)))return;
+        nameOf(mine.p,id,name);
+        for(UINT i=0;i<n && found.count<sizeof found.list/sizeof *found.list;++i) {
+            Com<IMMDevice> device;
+            Device& d=found.list[found.count];
+            if(FAILED(gone->Item(i,&device)) || !idOf(device.p,d.id) || !wcscmp(d.id,id))continue;
+            nameOf(device.p,d.id,d.name);
+            d.away=true;
+            if(sameDevice(name,d.name))++found.count;
+        }
     }
     // The device for calls is left alone. Believe Windows' answer, not the undocumented call.
     bool play(const wchar_t* id) override {
