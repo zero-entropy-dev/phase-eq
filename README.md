@@ -7,7 +7,9 @@ A free equaliser for all sound on Windows. Native x64 and ARM64, 0.2 MB, no Equa
 - **[Most PCs (Intel or AMD)](https://github.com/zero-entropy-dev/phase-eq/releases/download/0.7.4/PhaseEQ-0.7.4-x64.msi)**
 - **[Windows on ARM (Snapdragon)](https://github.com/zero-entropy-dev/phase-eq/releases/download/0.7.4/PhaseEQ-0.7.4-arm64.msi)**
 
-Open the file. If Windows warns you, choose **More info**, then **Run anyway**. Then click **Set up**.
+Not sure which? Look under **Settings › System › About › System type**.
+
+Open the file. If Windows warns you, choose **More info**, then **Run anyway**. Then click **Set up**. Smart App Control blocks it if that's on.
 
 It's a beta, tested on ARM but not yet on Intel or AMD. [Tell me how it went](https://github.com/zero-entropy-dev/phase-eq/issues/new?template=feedback.yml), good or bad. [What's new](https://github.com/zero-entropy-dev/phase-eq/releases)
 
