@@ -35,6 +35,10 @@ Uninstalling puts the original sound and the Windows setting back first. If it c
 
 [TestInstall.ps1](TestInstall.ps1) installs, sets up, removes and uninstalls for real on GitHub's throwaway machines, through [this workflow](../.github/workflows/installer.yml). Those machines have no real speakers.
 
+## Releasing
+
+Raise the version in [version.h](version.h), update the [release notes](../.github/release-notes.md), then push a tag with that version, such as `0.7.3`. GitHub builds both installers, tests them as above and publishes the same files. If anything fails, nothing is published.
+
 ## The code
 
 | File | Holds |
