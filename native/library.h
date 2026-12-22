@@ -209,6 +209,8 @@ public:
 };
 
 enum class Kept { Ok, Missing, Bad };
+// Where the window was, in screen pixels, and the display scale those pixels were for.
+struct Place { int left=0,top=0,width=0,height=0,dpi=0; bool full=false; };
 class Library {
 public:
     wchar_t root[MAX_PATH]={};
@@ -281,6 +283,34 @@ public:
         session(id,path,true);
         Lock lock(*this);
         return lock.held && store(path,t);
+    }
+    bool place(Place& p) const {
+        wchar_t path[MAX_PATH];
+        swprintf(path,MAX_PATH,L"%ls\\eq-window",root);
+        Place was;
+        if(load(path,[&](Reader& r){return r.object([&](const wchar_t* k){
+            if(!wcscmp(k,L"Full"))return r.truth(was.full);
+            int* to=!wcscmp(k,L"Left")?&was.left:!wcscmp(k,L"Top")?&was.top:!wcscmp(k,L"Width")?&was.width:
+                !wcscmp(k,L"Height")?&was.height:!wcscmp(k,L"Dpi")?&was.dpi:nullptr;
+            double v;
+            if(!to)return r.skip();
+            if(!r.number(v) || !(v>=-100000 && v<=100000))return false;
+            *to=int(v);
+            return true;
+        });})!=Kept::Ok || was.width<=0 || was.height<=0 || was.dpi<48 || was.dpi>960)return false;
+        p=was;
+        return true;
+    }
+    bool rememberPlace(const Place& p) const {
+        if(!root[0])return false;
+        Text t;
+        char n[160];
+        wchar_t path[MAX_PATH];
+        snprintf(n,sizeof n,"{\"Left\":%d,\"Top\":%d,\"Width\":%d,\"Height\":%d,\"Dpi\":%d,\"Full\":%s}",
+            p.left,p.top,p.width,p.height,p.dpi,p.full?"true":"false");
+        t.put(n);
+        swprintf(path,MAX_PATH,L"%ls\\eq-window",root);
+        return store(path,t);
     }
     // Sounds that only this app can read live in a file of their own. The player and the C#
     // editor share the first file. They would flatten a shelf into a bell the next time they

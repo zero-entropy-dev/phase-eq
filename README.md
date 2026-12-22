@@ -2,7 +2,7 @@
 
 A free equaliser for all sound on Windows. Native x64 and ARM64, 0.2 MB, no Equalizer APO or .NET.
 
-![Phase EQ shaping a pair of headphones: a curve with four dots, the bass and treble raised, and a green light showing it's working](app.png)
+![Phase EQ shaping a pair of headphones: a curve with six dots, the bass and treble raised, one dot picked with its width shaded, and a green light showing it's working](app.png)
 
 **[Download the beta](https://github.com/zero-entropy-dev/phase-eq/releases)** · Tested on ARM64, not yet on Intel or AMD. [Say how it went](https://github.com/zero-entropy-dev/phase-eq/issues).
 

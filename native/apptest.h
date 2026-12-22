@@ -508,6 +508,13 @@ static void pictures(App& app,Pretend& pc,const wchar_t* folder) {
     paint_.back=paint_.base=paint_.panel=0;paint_.ink=paint_.soft=paint_.accent=paint_.warn=paint_.off=0xFFFFFF;
     paint_.second=paint_.select=paint_.hot=0x1AEBFF;paint_.onSelect=0;paint_.line=paint_.rail=0x3FF23F;
     shot(L"26-menu-contrast",SoundItem,nullptr,1,804,521,1);paint_=Palette();
+    // The one on the project page, sharp enough for any screen. Copy it to app.png.
+    copy(pc.devices[0].name,L"Headphones (WH-1000XM3)");copy(app.editor.device,pc.devices[0].name);
+    static const Band cover[]={{85,5.5,.7,Low},{270,-3,.9},{1500,1.5,1},{3000,4,1.1},{6200,-3.5,2.2},{10500,4.5,.7,High}};
+    app.curve.load(Settings{});
+    for(const Band& b:cover){app.curve.add(b.hz,b.kind);app.curve.replace(b);}
+    app.curve.selected=3;app.editor.edited();app.editor.apply();app.editor.saveAs(L"My headphones",true);app.editor.say(L"");look();
+    picture(app,folder,L"0-cover",804,521,2);
     puts("PASS thirty pictures, with no overlaps at any size");
 }
 
@@ -732,6 +739,61 @@ static void calls() {
     }
 }
 
+// Closing and opening the window, on this PC's own screens and on ones that have gone.
+static void places(Pretend& pc,const wchar_t* data) {
+    static App app;
+    const Library& kept=app.editor.library;
+    const auto open=[&]{need(app.open(pc,data),"the window opens again");};
+    const auto close=[&]{SendMessageW(app.window,WM_CLOSE,0,0);need(!IsWindow(app.window),"and closes");};
+    const auto is=[&]{RECT r;GetWindowRect(app.window,&r);return r;};
+    const auto inside=[&](const RECT& r) {
+        MONITORINFO on={sizeof on,{},{},0};
+        HMONITOR m=MonitorFromRect(&r,MONITOR_DEFAULTTONULL);
+        const int over=int(12*app.scale);
+        return m && GetMonitorInfoW(m,&on) && r.left>=on.rcWork.left-over && r.top>=on.rcWork.top && r.right<=on.rcWork.right+over && r.bottom<=on.rcWork.bottom+over;
+    };
+    open();
+    MONITORINFO on={sizeof on,{},{},0};
+    GetMonitorInfoW(MonitorFromWindow(app.window,MONITOR_DEFAULTTOPRIMARY),&on);
+    const int x=on.rcWork.left+37,y=on.rcWork.top+23,w=int(611*app.scale),h=int(433*app.scale),dpi=int(GetDpiForWindow(app.window));
+    SetWindowPos(app.window,nullptr,x,y,w,h,SWP_NOZORDER|SWP_NOACTIVATE);
+    const RECT left=is();
+    need(left.left==x && left.top==y && left.right-x==w && left.bottom-y==h,"a place of its own");
+    close();open();
+    RECT r=is();need(EqualRect(&r,&left) && !app.full,"it opens where it was left, at the same size");
+    ShowWindow(app.window,SW_SHOWMINNOACTIVE);need(IsIconic(app.window),"minimized");
+    close();open();
+    r=is();need(EqualRect(&r,&left) && !app.full,"closing it minimized keeps the place");
+    ShowWindow(app.window,SW_SHOWMAXIMIZED);need(IsZoomed(app.window),"maximized");
+    close();open();
+    r=is();need(EqualRect(&r,&left) && app.showAs(SW_SHOWNORMAL)==SW_SHOWMAXIMIZED && app.showAs(SW_SHOWMINNOACTIVE)==SW_SHOWMINNOACTIVE,"maximized comes back maximized");
+    ShowWindow(app.window,app.showAs(SW_SHOWNORMAL));need(IsZoomed(app.window),"and fills the screen");
+    ShowWindow(app.window,SW_SHOWNOACTIVATE);r=is();need(EqualRect(&r,&left),"with its old size underneath");
+    // A question makes the window taller. Windows closing then must not keep that.
+    app.asking=true;SetWindowPos(app.window,nullptr,x,y,w,h+50,SWP_NOZORDER|SWP_NOACTIVATE);
+    SendMessageW(app.window,WM_ENDSESSION,TRUE,0);app.asking=false;
+    Place p;need(kept.place(p) && p.height==h && p.width==w,"a question's size isn't kept");
+    SetWindowPos(app.window,nullptr,x+9,y+9,w,h,SWP_NOZORDER|SWP_NOACTIVATE);
+    SendMessageW(app.window,WM_ENDSESSION,TRUE,0);need(kept.place(p) && p.left==x+9 && !p.full,"shutting down keeps the place");
+    close();
+
+    const auto from=[&](const Place& was){need(kept.rememberPlace(was),"a place to try");open();const RECT now_=is();close();return now_;};
+    static const int gone[][2]={{-30000,200},{30000,200},{200,-30000},{200,30000}};
+    for(const auto& f:gone) {
+        r=from({f[0],f[1],w,h,dpi,false});
+        need(inside(r) && r.right-r.left==w && r.bottom-r.top==h,"a screen that has gone puts it whole on one that hasn't");
+    }
+    r=from({x,y,60000,60000,dpi,false});need(inside(r),"too big for this screen is made to fit");
+    r=from({x,y,w*2,h*2,dpi*2,false});need(abs(int(r.right-r.left)-w)<=1 && abs(int(r.bottom-r.top)-h)<=1,"another display scale keeps the size you see");
+    r=from({on.rcWork.left,on.rcWork.top,1,1,dpi,false});need(r.right-r.left>=int(MinWidth*app.scale),"never smaller than it can be");
+    need(!kept.rememberPlace({x,y,0,0,dpi,false}) || !kept.place(p),"a place without a size is no place");
+    wchar_t path[MAX_PATH];swprintf(path,MAX_PATH,L"%ls\\eq-window",data);
+    HANDLE file=CreateFileW(path,GENERIC_WRITE,0,nullptr,CREATE_ALWAYS,0,nullptr);DWORD wrote;
+    need(file!=INVALID_HANDLE_VALUE && WriteFile(file,"junk",4,&wrote,nullptr),"a damaged file");CloseHandle(file);
+    open();r=is();need(inside(r) && abs(int(r.right-r.left)-int(820*app.scale))<=1,"a damaged file opens like the first time");close();
+    puts("PASS the window opens where it was left, on a screen that's there");
+}
+
 int wmain(int count,wchar_t** words) {
     if(count<3){puts("PhaseEQ.Test.exe <check|measure|stay|unpack> <folder>, or plan <device>");return 2;}
     if(!wcscmp(words[1],L"unpack")) {
@@ -876,10 +938,12 @@ int wmain(int count,wchar_t** words) {
     } else {
         drive(app,pc);
         pictures(app,pc,words[2]);
+        SendMessageW(app.window,WM_CLOSE,0,0);
+        places(pc,data);
     }
     if(IsWindow(app.window))SendMessageW(app.window,WM_CLOSE,0,0);
     // Only the files this run made, by name.
-    static const wchar_t* const made[]={L"eq-curves",L"eq-curves-shelves",L"eq-curves.lock",L"Outputs\\0000000A-0000-0000-0000-000000000000\\eq-session",
+    static const wchar_t* const made[]={L"eq-curves",L"eq-curves-shelves",L"eq-curves.lock",L"eq-window",L"Outputs\\0000000A-0000-0000-0000-000000000000\\eq-session",
         L"Outputs\\0000000B-0000-0000-0000-000000000000\\eq-session",L"Outputs\\0000000C-0000-0000-0000-000000000000\\eq-session",L"Outputs\\Preview\\eq-session"};
     static const wchar_t* const folders[]={L"Outputs\\0000000A-0000-0000-0000-000000000000",L"Outputs\\0000000B-0000-0000-0000-000000000000",
         L"Outputs\\0000000C-0000-0000-0000-000000000000",L"Outputs\\Preview",L"Outputs"};

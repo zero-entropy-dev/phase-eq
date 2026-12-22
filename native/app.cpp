@@ -175,6 +175,7 @@ struct App {
     ULONGLONG toldAt=0;   // When that wait began.
     unsigned frames=0;    // Really drawn, so that a test can't time nothing.
     // The one question on screen. A bare window holds nothing else.
+    bool full=false; // It was maximized last time.
     bool asking=false,bare=false,leaving=false;
     int answer=-1,askOn=AskYes;
     wchar_t askTitle[TextMax]={},askBody[1200]={},askYes[64]={};
@@ -1737,11 +1738,12 @@ struct App {
             case WM_ACTIVATEITEM:keys=true;activate(int(w));return 0;
             case WM_JOBASK:return confirmSetUp(*(Job*)l);
             case WM_JOBDONE:done(*(Job*)l);free((void*)l);return 0;
-            case WM_ENDSESSION:if(w)editor.saveDraft();return 0;
+            case WM_ENDSESSION:if(w){editor.saveDraft();keepPlace();}return 0;
             case WM_CLOSE:
                 if(asking){answer=0;leaving=!bare;return 0;}
                 finishBox(true);
                 if(!locked)editor.saveDraft();
+                keepPlace();
                 DestroyWindow(window);
                 return 0;
             case WM_DESTROY:object(0,0);lose();if(!bare)PostQuitMessage(0);return 0;
@@ -1758,7 +1760,39 @@ struct App {
         }
         return app?app->handle(message,w,l):DefWindowProcW(window,message,w,l);
     }
-    bool create(const wchar_t* class_,DWORD style) {
+    // A shortcut set to open minimized still does.
+    int showAs(int show) const {return full && show!=SW_SHOWMINIMIZED && show!=SW_SHOWMINNOACTIVE && show!=SW_MINIMIZE?SW_SHOWMAXIMIZED:show;}
+    // For next time. A question makes the window taller for a while, so that size isn't kept.
+    void keepPlace() {
+        if(bare || asking)return;
+        WINDOWPLACEMENT at;at.length=sizeof at;
+        RECT r;
+        if(!GetWindowPlacement(window,&at) || !GetWindowRect(window,&r))return;
+        Place p;
+        p.full=IsZoomed(window) || (IsIconic(window) && (at.flags&WPF_RESTORETOMAXIMIZED));
+        if(p.full || IsIconic(window)) {
+            // The size it goes back to. Windows counts this one from the taskbar's edge.
+            r=at.rcNormalPosition;
+            MONITORINFO on={sizeof on,{},{},0};
+            if(GetMonitorInfoW(MonitorFromRect(&r,MONITOR_DEFAULTTONEAREST),&on))
+                OffsetRect(&r,on.rcWork.left-on.rcMonitor.left,on.rcWork.top-on.rcMonitor.top);
+        }
+        p.left=r.left;p.top=r.top;p.width=r.right-r.left;p.height=r.bottom-r.top;p.dpi=int(GetDpiForWindow(window));
+        editor.library.rememberPlace(p);
+    }
+    // Back where it was, but always whole on a screen that is there now.
+    void putBack(const Place& p,const RECT& work) {
+        const int dpi=int(GetDpiForWindow(window));
+        // Windows' borders are partly invisible, and a window at a screen's edge hangs over by that much.
+        const int over=GetSystemMetricsForDpi(SM_CXSIZEFRAME,dpi)+GetSystemMetricsForDpi(SM_CXPADDEDBORDER,dpi);
+        const int left=work.left-over,right=work.right+over,top=work.top,bottom=work.bottom+over;
+        int w=MulDiv(p.width,dpi,p.dpi),h=MulDiv(p.height,dpi,p.dpi);
+        if(w>right-left)w=right-left;
+        if(h>bottom-top)h=bottom-top;
+        const int x=p.left>right-w?right-w:p.left<left?left:p.left,y=p.top>bottom-h?bottom-h:p.top<top?top:p.top;
+        SetWindowPos(window,nullptr,x,y,w,h,SWP_NOZORDER|SWP_NOACTIVATE);
+    }
+    bool create(const wchar_t* class_,DWORD style,int x=CW_USEDEFAULT,int y=CW_USEDEFAULT) {
         const HINSTANCE self=GetModuleHandleW(nullptr);
         paint_.read();
         WNDCLASSEXW c={};
@@ -1766,7 +1800,7 @@ struct App {
         c.hCursor=LoadCursorW(nullptr,IDC_ARROW);c.hIcon=LoadIconW(self,MAKEINTRESOURCEW(1));
         c.hbrBackground=CreateSolidBrush(gdi(paint_.back));c.lpszClassName=class_;
         if(!RegisterClassExW(&c) && GetLastError()!=ERROR_CLASS_ALREADY_EXISTS)return false;
-        if(!CreateWindowExW(0,class_,L"Phase EQ",style,CW_USEDEFAULT,CW_USEDEFAULT,100,100,nullptr,nullptr,self,this))return false;
+        if(!CreateWindowExW(0,class_,L"Phase EQ",style,x,y,100,100,nullptr,nullptr,self,this))return false;
         look();
         return true;
     }
@@ -1796,10 +1830,24 @@ struct App {
         pc=&system;
         if(!editor.begin(system,folder))editor.say(L"Couldn’t open your Phase folder, so nothing will be saved.");
         arrange();
-        if(!create(L"PhaseEQNative",WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN))return false;
-        // The window now knows its monitor, so it can be sized for that display scale.
-        const UINT dpi=GetDpiForWindow(window);
-        SetWindowPos(window,nullptr,0,0,MulDiv(w,dpi,96),MulDiv(h,dpi,96),SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE);
+        const DWORD style=WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN;
+        Place p;
+        MONITORINFO on={sizeof on,{},{},0};
+        full=false;
+        // The window learns its monitor's display scale when it's made, so make it there and size it after.
+        if(editor.library.place(p)) {
+            const RECT r={p.left,p.top,p.left+p.width,p.top+p.height};
+            if(!GetMonitorInfoW(MonitorFromRect(&r,MONITOR_DEFAULTTONEAREST),&on))p.width=0;
+        }
+        if(p.width) {
+            if(!create(L"PhaseEQNative",style,on.rcWork.left,on.rcWork.top))return false;
+            putBack(p,on.rcWork);
+            full=p.full;
+        } else {
+            if(!create(L"PhaseEQNative",style))return false;
+            const UINT dpi=GetDpiForWindow(window);
+            SetWindowPos(window,nullptr,0,0,MulDiv(w,dpi,96),MulDiv(h,dpi,96),SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE);
+        }
         SetTimer(window,WatchTimer,500,nullptr); // See WM_TIMER for when it looks.
         return true;
     }
@@ -1851,7 +1899,7 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int show) {
         MessageBoxW(nullptr,L"Phase EQ couldn’t open its window.",L"Phase EQ",MB_ICONERROR);
         return 1;
     }
-    ShowWindow(app.window,show);
+    ShowWindow(app.window,app.showAs(show));
     if(welcome)app.welcome();
     MSG message;
     while(GetMessageW(&message,nullptr,0,0)>0){TranslateMessage(&message);DispatchMessageW(&message);}
