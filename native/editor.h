@@ -61,13 +61,36 @@ struct System {
     virtual bool visit()=0;                                       // Opens the download page.
 };
 
-struct Preset { const wchar_t* name; unsigned count; Band bands[10]; };
+struct Preset { const wchar_t* name; unsigned group,count; Band bands[10]; };
+// Gentle on purpose, and as loud as Flat to within half a dB on music, or the louder one would
+// always seem better. check.cpp measures both, and that no two sound alike.
 static const Preset presets[]={
-    {L"Flat",10,{{31.5,0,1},{63,0,1},{125,0,1},{250,0,1},{500,0,1},{1000,0,1},{2000,0,1},{4000,0,1},{8000,0,1},{16000,0,1}}},
-    {L"Warm",3,{{95,3.5,.68},{380,-1.5,1},{3400,-1,.75}}},
-    {L"Clarity",3,{{260,-2,.8},{2300,2,.85},{8500,2.5,.8}}},
-    {L"Electronic",4,{{60,4,.75},{320,-2,1},{3200,1,.9},{10500,3,.6}}}};
+    {L"Flat",0,10,{{31.5,0,1},{63,0,1},{125,0,1},{250,0,1},{500,0,1},{1000,0,1},{2000,0,1},{4000,0,1},{8000,0,1},{16000,0,1}}},
+    // For a taste.
+    {L"Warm",1,3,{{190,1.6,.6},{1500,-1.2,.6},{6500,-1.8,.6}}},
+    {L"Clarity",1,3,{{260,-2.2,.8},{3000,1.3,.8},{10500,1.8,.7}}},
+    {L"Bass lift",1,2,{{105,3,.7,Low},{800,-1.1,.4}}},
+    {L"Less boom",1,3,{{40,1,.9},{125,-3.3,1},{900,1,.4}}},
+    {L"Softer treble",1,3,{{700,1,.4},{3500,-1.3,.9},{7500,-3,.7,High}}},
+    {L"Sparkle",1,2,{{2600,-1.7,.7},{9000,3.3,.7,High}}},
+    // For music.
+    {L"Acoustic",2,6,{{60,-1.5,.8},{190,2,.8},{550,-2,.9},{1900,1.2,.8},{4500,-1.2,1},{11000,3,.7,High}}},
+    {L"Electronic",2,4,{{50,3,.9},{320,-2.5,.8},{1500,.3,.7},{11000,2.3,.7}}},
+    {L"Rock",2,3,{{90,2.5,.9},{480,-2.7,.7},{2700,2,.9}}},
+    // For a situation.
+    {L"Quiet listening",3,3,{{120,3,.7,Low},{1000,-2.3,.45},{8000,2.6,.7,High}}},          // Ears lose both ends when it's quiet.
+    {L"Late night",3,3,{{90,-3.5,.7,Low},{900,1.5,.5},{9000,-1.5,.7,High}}},               // Deep bass goes through walls.
+    {L"Podcasts",3,4,{{140,-3,.7,Low},{350,-.7,.9},{2300,2.6,.7},{8500,-2,.7,High}}},      // Less rumble and hiss, clearer words.
+    {L"Films",3,4,{{45,3,.8},{220,-2,.8},{2300,2,.8},{8000,-1.5,.8}}},
+    {L"Games",3,4,{{70,-2.5,.7,Low},{230,1.5,.9},{800,-2.5,.7},{3900,2.3,.9}}},            // Footsteps over explosions.
+    {L"Small speakers",3,4,{{55,-2,.7,Low},{180,2.6,.8},{950,-2.2,.6},{8000,1,.7,High}}}}; // Bass where they can still play it.
 constexpr unsigned PresetCount=sizeof presets/sizeof *presets;
+// The three before 0.8. Someone still using one keeps its sound, with a name that says why it
+// isn't the one in the list.
+static const Preset oldPresets[]={
+    {L"Warm (old)",0,3,{{95,3.5,.68},{380,-1.5,1},{3400,-1,.75}}},
+    {L"Clarity (old)",0,3,{{260,-2,.8},{2300,2,.85},{8500,2.5,.8}}},
+    {L"Electronic (old)",0,4,{{60,4,.75},{320,-2,1},{3200,1,.9},{10500,3,.6}}}};
 
 struct History {
     static constexpr unsigned Most=50;
@@ -206,11 +229,14 @@ public:
 
     const wchar_t* preset() const {
         const Settings now=curve.settings();
-        if(!kept && !now.manual)for(const Preset& p:presets) {
-            bool is=p.count==now.count;
-            for(unsigned i=0;is && i<p.count;++i)is=phase::same(p.bands[i],now.bands[i]);
-            if(is)return p.name;
-        }
+        const auto is=[&](const Preset& p){
+            bool same=p.count==now.count;
+            for(unsigned i=0;same && i<p.count;++i)same=phase::same(p.bands[i],now.bands[i]);
+            return same;
+        };
+        if(kept || now.manual)return nullptr;
+        for(const Preset& p:presets)if(is(p))return p.name;
+        for(const Preset& p:oldPresets)if(is(p))return p.name;
         return nullptr;
     }
     const wchar_t* title() const {

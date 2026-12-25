@@ -16,12 +16,14 @@ using namespace phase;
 
 namespace {
 constexpr int MinWidth=520,MinHeight=340;
+constexpr double Corner=3,Inner=2; // How round boxes are, and anything highlighted inside one.
+constexpr double Bar=28;           // How tall the buttons along the top are.
 enum { None, DeviceItem, SoundItem, SideA, SideB, PowerItem, GraphItem, PitchField, LoudField, SharpField, VolumeField, VolumeSlider, FlatItem, UndoItem, StatusItem, HelpItem, NameField, BoxMenu, WindowMenu,
     MenuPanel,AskPanel, AskText, AskNo, AskYes, Dot=100, RowItem=1000 };
 enum { CmdRemove=1, CmdResetDb, CmdResetQ, CmdAdd, CmdUndo, CmdRedo, CmdClear, CmdCopy, CmdPaste, CmdSave, CmdSaveAs, CmdLevel, CmdRestore, CmdUpdate, CmdBack,
     CmdBoxCut, CmdBoxCopy, CmdBoxPaste, CmdBoxAll, CmdWindow, CmdWindowLast=CmdWindow+5, CmdKind=50, CmdPreset=100, CmdSaved=200, CmdDelete=500, CmdDevice=800, CmdRename=900 };
 enum { WM_ACTIVATEITEM=WM_APP+1, WM_JOBDONE, WM_JOBASK, WM_JOBSAY, WM_SETITEM };
-enum { ApplyTimer=1, WatchTimer, NoticeTimer, TipTimer };
+enum { ApplyTimer=1, WatchTimer, NoticeTimer, TipTimer, WidthTimer };
 constexpr bool isDot(int id){return id>=Dot && id<Dot+int(MaxBands);}
 constexpr bool isRow(int id){return id>=RowItem;}
 // Drawn over everything else, and the only thing that can be used while it is there.
@@ -29,7 +31,7 @@ constexpr bool onTop(int id){return isRow(id) || (id>=MenuPanel && id<=AskYes);}
 
 // What the "?" in the corner lists. Only the most useful ones: the full set was a wall of text.
 struct Shortcut { const wchar_t *what,*how; };
-const Shortcut shortcuts[]={{L"Add a dot",L"Pull the line"},{L"Pick a dot",L"← →"},{L"Louder or quieter",L"↑ ↓"},{L"Change pitch",L"Alt+drag"},{L"Wider or narrower",L"Scroll over a dot"},
+const Shortcut shortcuts[]={{L"Add a dot",L"Pull the line"},{L"Pick a dot",L"Tab"},{L"Louder or quieter",L"↑ ↓"},{L"Lower or higher pitch",L"← →"},{L"Narrower or wider",L"Scroll, or [ ]"},
     {L"Cancel or reset",L"Right-click"},{L"EQ on or off",L"B"},{L"Compare A and B",L"Ctrl+1, Ctrl+2"},{L"Undo",L"Ctrl+Z"}};
 
 template<class T> void drop(T*& p){if(p){p->Release();p=nullptr;}}
@@ -57,7 +59,7 @@ COLORREF gdi(UINT32 c){return RGB(c>>16&255,c>>8&255,c&255);}
 
 ID2D1Factory* factory;
 IDWriteFactory* writer;
-IDWriteTextFormat *centred,*plain,*middle,*strong,*small,*icons,*ends,*heading,*body,*note;
+IDWriteTextFormat *centred,*plain,*middle,*strong,*small,*icons,*ends,*heading,*body,*note,*figures;
 
 HRESULT format(const wchar_t* font,float size,DWRITE_FONT_WEIGHT weight,DWRITE_TEXT_ALIGNMENT side,bool wraps,IDWriteTextFormat** out) {
     HRESULT hr=writer->CreateTextFormat(font,nullptr,weight,DWRITE_FONT_STYLE_NORMAL,DWRITE_FONT_STRETCH_NORMAL,size,L"",out);
@@ -81,10 +83,11 @@ HRESULT openGraphics() {
     if(SUCCEEDED(hr))hr=format(L"Segoe UI",13,DWRITE_FONT_WEIGHT_SEMI_BOLD,DWRITE_TEXT_ALIGNMENT_LEADING,false,&strong);
     if(SUCCEEDED(hr))hr=format(L"Segoe UI",12,normal,DWRITE_TEXT_ALIGNMENT_LEADING,true,&small);
     if(SUCCEEDED(hr))hr=format(L"Segoe MDL2 Assets",12,normal,DWRITE_TEXT_ALIGNMENT_CENTER,false,&icons);
-    if(SUCCEEDED(hr))hr=format(L"Segoe UI",12,normal,DWRITE_TEXT_ALIGNMENT_TRAILING,false,&ends);
+    if(SUCCEEDED(hr))hr=format(L"Consolas",11,normal,DWRITE_TEXT_ALIGNMENT_TRAILING,false,&ends);
     if(SUCCEEDED(hr))hr=format(L"Segoe UI",16,DWRITE_FONT_WEIGHT_SEMI_BOLD,DWRITE_TEXT_ALIGNMENT_LEADING,true,&heading);
     if(SUCCEEDED(hr))hr=format(L"Segoe UI",13,normal,DWRITE_TEXT_ALIGNMENT_LEADING,true,&body);
     if(SUCCEEDED(hr))hr=format(L"Segoe UI",12,normal,DWRITE_TEXT_ALIGNMENT_LEADING,true,&note);
+    if(SUCCEEDED(hr))hr=format(L"Consolas",12,normal,DWRITE_TEXT_ALIGNMENT_CENTER,false,&figures);
     if(FAILED(hr))return hr;
     IDWriteTextFormat* const tops[]={heading,body,note};
     for(IDWriteTextFormat* f:tops)f->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
@@ -166,6 +169,7 @@ struct App {
     bool showFocus=false,ghost=false,inside=false,locked=false;
     bool keys=false;      // The keyboard was used last, not the mouse.
     bool tipShown=false;
+    bool widthShown=false; // The width was just changed away from the dot, so show it for a moment.
     bool eatLetter=false; // A key that worked a menu must not also type into the box.
     bool eatRight=false;  // A right-click that cancelled something must not also open a menu.
     ULONGLONG tipGone=0;
@@ -242,24 +246,24 @@ struct App {
         }
         if(quiet && editor.enabled)swprintf(text,TextMax,L"%ls\n%ls\nClick to play through something else.",deviceName,now);
         else swprintf(text,TextMax,L"%ls\nClick to play through something else.",deviceName);
-        put(DeviceItem,{14,10,deviceW,32},L"Device",deviceName,text,!locked);
+        put(DeviceItem,{14,8,deviceW,Bar},L"Device",deviceName,text,!locked);
         swprintf(text,TextMax,L"%ls%ls",editor.title(),editor.clean()?L"":L", changes not saved");
         wchar_t tip[320];
         swprintf(tip,320,editor.clean()?L"%ls\nClick for presets and your saved sounds.":editor.kept?
             L"%ls has changes you haven’t saved. Ctrl+S saves them.":L"Not saved yet. Click to save it or load another.",editor.title());
-        put(SoundItem,{14+deviceW+8,10,soundW,32},L"Sound",text,tip,!locked);
-        if(flatW>0)put(FlatItem,{14+deviceW+8+soundW+8,10,flatW,32},L"Set to flat",L"",L"Set everything back to zero.\nCtrl+Z brings it back.",!locked);
-        put(SideA,{sidesX,12,sideW,28},L"Version A",editor.isB?L"":L"Playing",L"Hear version A (Ctrl+1)",!locked);
-        put(SideB,{sidesX+sideW,12,sideW,28},L"Version B",editor.isB?L"Playing":L"",
+        put(SoundItem,{14+deviceW+8,8,soundW,Bar},L"Sound",text,tip,!locked);
+        if(flatW>0)put(FlatItem,{14+deviceW+8+soundW+8,8,flatW,Bar},L"Set to flat",L"",L"Set everything back to zero.\nCtrl+Z brings it back.",!locked);
+        put(SideA,{sidesX,10,sideW,Bar-4},L"Version A",editor.isB?L"":L"Playing",L"Hear version A (Ctrl+1)",!locked);
+        put(SideB,{sidesX+sideW,10,sideW,Bar-4},L"Version B",editor.isB?L"Playing":L"",
             editor.hasOther?L"Hear version B (Ctrl+2)":L"Make a second version to compare. It starts as a copy of A (Ctrl+2)",!locked);
         const bool fix=editor.blocked(),setUp=fix || (!editor.linked && !editor.rejected && !editor.stuck && editor.id[0]);
-        put(PowerItem,{powerX,10,powerW,32},editor.linked && !fix?L"EQ":powerText(),editor.linked && !fix?(editor.enabled?L"On":L"Off"):L"",
+        put(PowerItem,{powerX,8,powerW,Bar},editor.linked && !fix?L"EQ":powerText(),editor.linked && !fix?(editor.enabled?L"On":L"Off"):L"",
             fix?L"Windows won’t load Phase while this setting is off.\nRemoving another EQ can turn it off. Click to turn it back on.":
             setUp?L"Phase isn’t on this device yet. Click to set it up.":!editor.linked?L"This is a preview. It doesn’t change your sound.":
             editor.enabled?L"Click to hear the original sound (B)":editor.canToggle()?L"Click to turn EQ back on (B)":L"Nothing to turn off yet. Everything is at zero.",
             !locked && (setUp || editor.canToggle()));
         constexpr double side=48; // The volume has a column of its own, as tall as the graph.
-        const Box panel={14,50,w-36-side,h-96};
+        const Box panel={14,Bar+16,w-36-side,h-Bar-62};
         curve.area={panel.x+43,panel.y+15,fmax(1,panel.w-65),fmax(1,panel.h-45)};
         swprintf(text,TextMax,curve.count==1?L"%u dot":L"%u dots",curve.count);
         put(GraphItem,panel,L"Sound curve",text,L"",!locked);
@@ -276,12 +280,12 @@ struct App {
             const Band b=curve.bands[curve.selected];
             swprintf(a,32,L"Q %.2f",b.q);
             fw=58;x-=fw;put(SharpField,{x,y,fw,fh},L"Width",a,b.kind!=Bell?
-                L"Width (Q). Higher makes a steeper step.\nClick to type, scroll over the dot, or press Alt+Up or Alt+Down.":
-                L"Width (Q). Higher is narrower, so it changes less of the sound.\nClick to type, scroll over the dot, or press Alt+Up or Alt+Down.",!locked);
+                L"Width (Q). Higher makes a steeper step.\nClick to type, scroll over the dot, or press [ or ].":
+                L"Width (Q). Higher is narrower, so it changes less of the sound.\nClick to type, scroll over the dot, or press [ or ].",!locked);
             decibelText(b.db,a);
-            fw=68;x-=fw;put(LoudField,{x,y,fw,fh},L"Loudness",a,L"Loudness (gain). Above 0 is louder, below 0 is quieter.\nClick to type, drag the dot, or press Up or Down.",!locked);
+            fw=68;x-=fw;put(LoudField,{x,y,fw,fh},L"Loudness",a,L"Loudness (gain). Above 0 is louder, below 0 is quieter.\nClick to type, drag the dot up or down, or press Up or Down.",!locked);
             Editor::hertz(b.hz,pitch);
-            fw=76;x-=fw;put(PitchField,{x,y,fw,fh},L"Pitch",pitch,L"Pitch (frequency). Low is bass, high is treble.\nClick to type, or hold Alt and drag the dot or press Left or Right.",!locked);
+            fw=76;x-=fw;put(PitchField,{x,y,fw,fh},L"Pitch",pitch,L"Pitch (frequency). Low is bass, high is treble.\nClick to type, drag the dot sideways, or press Left or Right.",!locked);
         }
         copy(text,now);
         put(HelpItem,{14,y+2,24,24},L"Shortcuts",L"",L"Shortcuts");
@@ -297,9 +301,9 @@ struct App {
             const Point d=curve.handle(i);
             Editor::hertz(curve.bands[i].hz,pitch);decibelText(curve.bands[i].db,a);
             const unsigned kind=curve.bands[i].kind;
-            swprintf(text,TextMax,L"Dot %u of %u, %ls%ls",i+1,curve.count,pitch,kind==Low?L" and everything below":kind==High?L" and everything above":L"");
-            if(kind==Bell)swprintf(tip,320,L"%ls   %ls   Q %.2f\nDrag up or down. Scroll to make it wider or narrower.\nHold Alt to change pitch. Right-click for more.",pitch,a,curve.bands[i].q);
-            else swprintf(tip,320,L"All the %ls, %ls %ls   %ls\nDrag up or down. Scroll for a steeper step.\nHold Alt and drag sideways to change where it starts.\nRight-click for more.",
+            swprintf(text,TextMax,L"Dot %u of %u, %ls%ls",curve.place(i),curve.count,pitch,kind==Low?L" and everything below":kind==High?L" and everything above":L"");
+            if(kind==Bell)swprintf(tip,320,L"%ls   %ls   Q %.2f\nDrag up or down for loudness, sideways for pitch.\nScroll to make it wider or narrower.\nRight-click for more.",pitch,a,curve.bands[i].q);
+            else swprintf(tip,320,L"All the %ls, %ls %ls   %ls\nDrag up or down for loudness, sideways to change where it starts.\nScroll for a steeper step. Right-click for more.",
                 kind==Low?L"bass":L"treble",kind==Low?L"below":L"above",pitch,a);
             put(Dot+int(i),{d.x-11,d.y-11,22,22},text,a,tip,!locked,false);
         }
@@ -309,7 +313,7 @@ struct App {
             const double first=menu.at.y+Menu::Edge,last=menu.at.y+menu.at.h-Menu::Edge;
             for(unsigned i=0;i<menu.count && count<sizeof items/sizeof *items;++i) {
                 Box b=menu.box(i);
-                const double foot=fmin(b.y+b.h,last);
+                const double foot=fmin(b.y+b.h,menu.stays(i)?last:menu.split());
                 b.y=fmax(b.y,first);b.h=foot-b.y;
                 if(b.h<4)continue;
                 const Row& r=menu.rows[i];
@@ -358,6 +362,11 @@ struct App {
         return g && g->at.has(p)?GraphItem:None;
     }
 
+    bool widthWanted() const {
+        return curve.selected>=0 && (curve.dragging || widthShown || hover==SharpField || editing==SharpField || (showFocus && focus==SharpField) ||
+            (inside && hover==GraphItem && curve.hit(mouse)==curve.selected));
+    }
+
     // ---- drawing
 
     HRESULT render(ID2D1RenderTarget* on,Brushes& with,float px) {
@@ -380,43 +389,76 @@ struct App {
         const auto chevron=[&](Box b,UINT32 colour){say(L"\uE70D",icons,{b.x+b.w-26,b.y,20,b.h},colour);};
         const auto state=[&](const Item& i,UINT32 fill) {
             const bool hot=i.enabled && ((hover==i.id && (pressed==None || pressed==i.id)) || (menu.count && menu.owner==i.id));
-            block(i.at,6,hot?paint_.hot:fill);
+            block(i.at,Corner,hot?paint_.hot:fill);
             return hot && paint_.contrast?paint_.onSelect|0xFF000000:0; // Black is a colour too, and 0 means none.
         };
         // Menus, questions and tooltips sit on top of everything.
         const auto shade=[&](Box b,double r){if(!paint_.contrast)for(int k=3;k;--k)block({b.x-k,b.y-k+3,b.w+2*k,b.h+2*k},r+k,0,.14f);};
+        // A sound's curve, small, in the graph's own colours.
+        const auto sketch=[&](const Row& r,Box b,bool bright,UINT32 ink) {
+            ID2D1PathGeometry* shape=nullptr;
+            ID2D1GeometrySink* path=nullptr;
+            const float middle_=float(b.y+b.h/2);
+            on->DrawLine({float(b.x),snap(middle_)},{float(b.x+b.w),snap(middle_)},paint(paint_.contrast?ink:paint_.rail,.5f),thick);
+            if(SUCCEEDED(factory->CreatePathGeometry(&shape)) && SUCCEEDED(shape->Open(&path))) {
+                for(unsigned i=0;i<=Row::Steps;++i) {
+                    const D2D1_POINT_2F p={float(b.x+b.w*i/Row::Steps),float(middle_-r.shape[i]*b.h/2)};
+                    if(i)path->AddLine(p);else path->BeginFigure(p,D2D1_FIGURE_BEGIN_HOLLOW);
+                }
+                path->EndFigure(D2D1_FIGURE_END_OPEN);
+                if(SUCCEEDED(path->Close())) {
+                    if(paint_.contrast)on->DrawGeometry(shape,paint(ink),1.5f);
+                    else {
+                        with.spectrum->SetStartPoint({float(b.x),0});
+                        with.spectrum->SetEndPoint({float(b.x+b.w),0});
+                        with.spectrum->SetOpacity(bright?1:.65f);
+                        on->DrawGeometry(shape,with.spectrum,1.5f);
+                    }
+                }
+            }
+            drop(path);drop(shape);
+        };
         const auto front=[&] {
             if(menu.count) {
                 const Box& m=menu.at;
-                shade(m,8);block(m,8,paint_.panel);ring(m,8,paint_.rail);
-                on->PushAxisAlignedClip({float(m.x),float(m.y+Menu::Edge),float(m.x+m.w),float(m.y+m.h-Menu::Edge)},D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                shade(m,Corner);block(m,Corner,paint_.panel);ring(m,Corner,paint_.rail);
+                const double split=menu.split();
+                on->PushAxisAlignedClip({float(m.x),float(m.y+Menu::Edge),float(m.x+m.w),float(split)},D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
                 for(unsigned i=0;i<menu.count;++i) {
                     const Row& r=menu.rows[i];
                     const Box b=menu.box(i);
+                    if(menu.pinned && i==menu.count-menu.pinned) { // The rest stays put below what scrolls.
+                        on->PopAxisAlignedClip();
+                        on->PushAxisAlignedClip({float(m.x),float(split),float(m.x+m.w),float(m.y+m.h-Menu::Edge)},D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                    }
                     if(b.y>m.y+m.h || b.y+b.h<m.y)continue;
-                    if(r.rule)on->DrawLine({float(m.x+12),snap(b.y-Menu::Gap/2)},{float(m.x+m.w-12),snap(b.y-Menu::Gap/2)},paint(paint_.contrast?paint_.ink:paint_.rail,.6f),thick);
+                    if(r.rule)on->DrawLine({float(m.x+1),snap(b.y-Menu::Gap/2)},{float(m.x+m.w-1),snap(b.y-Menu::Gap/2)},paint(paint_.contrast?paint_.ink:paint_.rail,.6f),thick);
                     const bool hot=r.enabled && menu.current==int(i);
-                    if(hot)block(b,5,paint_.hot);
+                    if(hot)block(b,Inner,paint_.hot);
                     const UINT32 ink=!r.enabled?(paint_.contrast?paint_.line:paint_.soft):hot && paint_.contrast?paint_.onSelect:paint_.ink;
                     const UINT32 mark=hot && paint_.contrast?paint_.onSelect:paint_.contrast?ink:paint_.second;
                     const float opacity=r.enabled || paint_.contrast?1:.6f;
-                    if(r.ticked || r.cmd==CmdBack)say(r.ticked?L"\uE73E":L"\uE76B",icons,{b.x+5,b.y,20,b.h},mark,opacity);
-                    const double keysW=r.keys[0]?wide(r.keys,ends)+18:r.more && hot?30:6;
-                    say(r.text,r.cmd==CmdBack?strong:plain,{b.x+30,b.y,b.w-30-keysW,b.h},ink,opacity);
-                    if(r.keys[0])say(r.keys,ends,{b.x+b.w-keysW,b.y,keysW-10,b.h},hot && paint_.contrast?ink:paint_.soft,opacity);
-                    else if(r.more && hot)say(L"\uE712",icons,{b.x+b.w-28,b.y,22,b.h},mark);
+                    // The one in use has a bar at its edge and heavier letters, so it never rests on colour alone.
+                    if(r.ticked)block({b.x,b.y+4,3,b.h-8},1,mark);
+                    if(r.cmd==CmdBack)say(L"\uE76B",icons,{b.x+4,b.y,20,b.h},mark);
+                    const double in=r.cmd==CmdBack?26:Menu::Indent;
+                    const double end=r.keys[0]?wide(r.keys,ends)+18:r.drawn?menu.aside()+Menu::Shape+10:6;
+                    say(r.text,r.ticked || r.cmd==CmdBack?strong:plain,{b.x+in,b.y,b.w-in-end,b.h},r.ticked?mark:ink,opacity);
+                    if(r.keys[0])say(r.keys,ends,{b.x+b.w-end,b.y,end-10,b.h},hot && paint_.contrast?ink:paint_.soft,opacity);
+                    if(r.drawn)sketch(r,{b.x+b.w-menu.aside()-Menu::Shape,b.y+4,Menu::Shape,b.h-8},hot || r.ticked,ink);
+                    if(r.more && hot)say(L"\uE712",icons,{b.x+b.w-26,b.y,22,b.h},mark);
                 }
                 on->PopAxisAlignedClip();
                 const double full=menu.tall()+2*Menu::Edge;
                 if(full>m.h+.5) {
-                    const double run=m.h-12,size=fmax(20,run*m.h/full);
+                    const double run=split-m.y-9,size=fmax(20,run*run/(run+full-m.h));
                     block({m.x+m.w-5,m.y+6+(run-size)*menu.scroll/(full-m.h),3,size},1.5,paint_.rail);
                 }
             }
             if(asking) {
                 if(!bare) {
                     on->FillRectangle({0,0,float(width),float(height)},paint(paint_.back,.7f));
-                    shade(card,10);block(card,10,paint_.panel);ring(card,10,paint_.rail);
+                    shade(card,Corner);block(card,Corner,paint_.panel);ring(card,Corner,paint_.rail);
                 }
                 const double in=card.w-48;
                 say(askTitle,heading,{card.x+24,card.y+24,in,extent(askTitle,heading,in).y},paint_.ink);
@@ -424,18 +466,18 @@ struct App {
                 if(const Item* i=item(AskNo)){const UINT32 over=state(*i,paint_.contrast || bare?paint_.panel:paint_.line);say(i->name,middle,i->at,over?over:paint_.ink);}
                 if(const Item* i=item(AskYes)) {
                     const bool hot=hover==AskYes;
-                    block(i->at,6,paint_.select);
-                    if(hot || paint_.contrast)ring(i->at,6,paint_.contrast?paint_.ink:paint_.second);
+                    block(i->at,Corner,paint_.select);
+                    if(hot || paint_.contrast)ring(i->at,Corner,paint_.contrast?paint_.ink:paint_.second);
                     say(i->name,middle,i->at,paint_.onSelect);
                 }
-                if(showFocus)if(const Item* i=item(askOn))ring({i->at.x-3,i->at.y-3,i->at.w+6,i->at.h+6},8,paint_.accent,1.5f);
+                if(showFocus)if(const Item* i=item(askOn))ring({i->at.x-3,i->at.y-3,i->at.w+6,i->at.h+6},Corner+2,paint_.accent,1.5f);
             }
             const Item* i=tipShown?item(tipFor):nullptr;
             if(i && i->id==HelpItem) {
-                constexpr double row=22,column=216,in=14;
+                constexpr double row=20,column=216,in=12;
                 const double h=sizeof shortcuts/sizeof *shortcuts*row+2*in-6;
                 const Box b={6,fmax(6,i->at.y-8-h),column+2*in,h};
-                shade(b,8);block(b,8,paint_.panel);ring(b,8,paint_.rail);
+                shade(b,Corner);block(b,Corner,paint_.panel);ring(b,Corner,paint_.rail);
                 Box at={b.x+in,b.y+in-3,column,row};
                 for(const Shortcut& s:shortcuts){say(s.what,small,at,paint_.ink);say(s.how,ends,at,paint_.soft);at.y+=row;}
             } else if(i && i->tip[0]) {
@@ -453,7 +495,7 @@ struct App {
                     b.x=fmax(6,fmin(b.x,width-6-b.w));
                 }
                 b.y=fmax(6,fmin(b.y,height-6-b.h));
-                shade(b,6);block(b,6,paint_.contrast?paint_.panel:paint_.line);ring(b,6,paint_.rail);
+                shade(b,Corner);block(b,Corner,paint_.contrast?paint_.panel:paint_.line);ring(b,Corner,paint_.rail);
                 say(i->tip,note,{b.x+10,b.y+6,b.w-19,b.h-8},paint_.ink);
             }
         };
@@ -479,10 +521,10 @@ struct App {
         if(Item* i=item(FlatItem)){const UINT32 over=state(*i,paint_.panel);say(L"Flat",middle,i->at,over?over:paint_.second);}
         Item *sa=item(SideA),*sb=item(SideB);
         if(sa && sb) {
-            block({sa->at.x-2,sa->at.y-2,2*sa->at.w+4,sa->at.h+4},7,paint_.panel);
+            block({sa->at.x-2,sa->at.y-2,2*sa->at.w+4,sa->at.h+4},Corner,paint_.panel);
             for(Item* i:pairOf(sa,sb)) {
                 const bool current=(i->id==SideB)==editor.isB,hot=hover==i->id && i->enabled;
-                if(current || hot)block(i->at,5,current?paint_.select:paint_.hot);
+                if(current || hot)block(i->at,Inner,current?paint_.select:paint_.hot);
                 say(i->id==SideA?L"A":L"B",middle,i->at,(current || hot) && paint_.contrast?paint_.onSelect:current?paint_.second:paint_.soft);
             }
         }
@@ -495,7 +537,7 @@ struct App {
         }
 
         const Item* graph=item(GraphItem);
-        block(graph->at,9,paint_.base);
+        block(graph->at,Corner,paint_.base);
         const double bottom=c.area.y+c.area.h;
         static const int marks[]={20,50,100,200,500,1000,2000,5000,10000,20000};
         for(int hz:marks) {
@@ -512,32 +554,23 @@ struct App {
         }
         label(L"loud",graph->at.x+20,c.area.y+15);
         label(L"quiet",graph->at.x+20,bottom-15);
-        label(L"Bass",c.x(70),c.area.y+11);
-        label(L"Mids",c.x(710),c.area.y+11);
-        label(L"Treble",c.x(7100),c.area.y+11);
-        if(inside && c.area.has(mouse) && !c.dragging) {
-            wchar_t pitch[24],db[32];
-            Editor::hertz(c.hz(mouse.x),pitch);decibelText(c.total(c.hz(mouse.x)),db);
-            swprintf(text,TextMax,L"%ls  %ls",pitch,db);
-            say(text,centred,{c.area.x+c.area.w-136,bottom-20,132,16},paint_.soft,.8f);
-        }
         on->PushAxisAlignedClip({float(c.area.x-12),float(c.area.y-12),float(c.area.x+c.area.w+12),float(bottom+12)},D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         // How much of the sound the selected dot moves. A flat dot has no shape to show it,
-        // so without this, scrolling would change its width and nothing on the graph.
-        if(c.selected>=0) {
+        // so without this, scrolling would change its width and nothing on the graph. It's only
+        // there while the dot is in use.
+        if(widthWanted()) {
             const unsigned s=unsigned(c.selected);
             const double hz=c.bands[s].hz,by=c.reaches(s);
             const float edges[]={float(fmax(c.x(hz/by),c.area.x)),float(fmin(c.x(hz*by),c.area.x+c.area.w))};
-            const bool hot=c.dragging || hover==SharpField || editing==SharpField || (inside && hover==GraphItem && c.hit(mouse)==c.selected);
-            on->FillRectangle({edges[0],float(c.area.y),edges[1],float(bottom)},paint(paint_.second,hot?.10f:.05f));
-            for(float edge:edges)on->DrawLine({edge,float(c.area.y)},{edge,float(bottom)},paint(paint_.second,hot?.7f:.28f),1);
+            on->FillRectangle({edges[0],float(c.area.y),edges[1],float(bottom)},paint(paint_.second,.10f));
+            for(float edge:edges)on->DrawLine({edge,float(c.area.y)},{edge,float(bottom)},paint(paint_.second,.7f),1);
         }
         // The dot follows the whole curve. Show what the selected one does by itself as well.
         HRESULT hr=S_OK;
         if(c.selected>=0 && (c.count>1 || c.bands[c.selected].kind!=Bell)) {
             double own[Curve::Steps+1];
             for(unsigned i=0;i<=Curve::Steps;++i)own[i]=c.alone(unsigned(c.selected),20*pow(1000,double(i)/Curve::Steps));
-            down(c.x(c.bands[c.selected].hz),paint_.rail);
+            if(widthWanted())down(c.x(c.bands[c.selected].hz),paint_.rail);
             ID2D1PathGeometry* bell=nullptr;
             hr=trace(own,&bell);
             if(SUCCEEDED(hr)){on->FillGeometry(bell,paint(paint_.second,.13f));on->DrawGeometry(bell,paint(paint_.second,.48f),1);}
@@ -577,7 +610,7 @@ struct App {
             const wchar_t* hint=c.pulling?L"Now pull up or down":end==Low?L"Pull to change all the bass":end==High?L"Pull to change all the treble":L"Pull to add a dot";
             const double hw=wide(hint,small)+16;
             const Box tag={clamp(gx-hw/2,c.area.x,c.area.x+c.area.w-hw),gy-40<c.area.y?gy+16:gy-40,hw,24};
-            block(tag,5,paint_.panel);ring(tag,5,paint_.rail);
+            block(tag,Corner,paint_.panel);ring(tag,Corner,paint_.rail);
             say(hint,small,{tag.x+8,tag.y,tag.w-8,tag.h},paint_.ink);
         }
 
@@ -586,19 +619,19 @@ struct App {
             const bool hot=hover==id && i->enabled && editing!=id;
             // The volume number only shows once it's moved, or while it's being changed.
             if(id==VolumeField && editor.volume()==0 && !hot && editing!=id && !c.sliding && !(showFocus && focus==id))continue;
-            if(hot || editing==id){block(i->at,5,editing==id?paint_.base:paint_.hot);ring(i->at,5,editing==id?paint_.accent:paint_.rail);}
+            if(hot || editing==id){block(i->at,Inner,editing==id?paint_.base:paint_.hot);ring(i->at,Inner,editing==id?paint_.accent:paint_.rail);}
             if(editing==id)continue;
             const UINT32 colour=hot && paint_.contrast?paint_.onSelect:id!=VolumeField?paint_.ink:
                 editor.volume()==0?paint_.soft:paint_.second;
             copy(text,i->value);
             if(id==VolumeField)if(wchar_t* unit=wcsstr(text,L" dB"))*unit=0; // The scale beside it has no room either.
-            say(text,middle,i->at,colour);
+            say(text,figures,i->at,colour);
         }
         if(const Item* i=item(VolumeSlider)) {
             const Box t=track();
             const double zero=c.y(0),at=knob(),mid=t.x+t.w/2;
             const bool hot=c.sliding || (hover==VolumeSlider && i->enabled);
-            block(i->at,9,paint_.base);
+            block(i->at,Corner,paint_.base);
             say(L"\uE767",icons,{i->at.x,t.y+t.h+4,i->at.w,20},hot?paint_.ink:paint_.soft);
             block(t,2,paint_.rail); // As tall as the graph, whose top is +12 too.
             block({mid-6,zero-1,12,2},1,paint_.rail);
@@ -612,8 +645,8 @@ struct App {
         }
         if(Item* i=item(StatusItem))if(!editor.routine())say(i->name,small,i->at,editor.worried()?paint_.warn:paint_.soft,1,true);
         if(Item* i=item(UndoItem)){const UINT32 over=state(*i,paint_.panel);say(L"Undo",middle,i->at,over?over:paint_.second);}
-        if(showFocus && !editing && focus!=GraphItem)if(Item* i=item(focus))ring({i->at.x-2,i->at.y-2,i->at.w+4,i->at.h+4},8,paint_.accent,1.5f);
-        if(showFocus && focus==GraphItem && !curve.count)ring(graph->at,9,paint_.accent,1.5f);
+        if(showFocus && !editing && focus!=GraphItem)if(Item* i=item(focus))ring({i->at.x-2,i->at.y-2,i->at.w+4,i->at.h+4},Corner+1,paint_.accent,1.5f);
+        if(showFocus && focus==GraphItem && !curve.count)ring(graph->at,Corner,paint_.accent,1.5f);
         front();
         return hr;
     }
@@ -727,14 +760,32 @@ struct App {
         access(id==GraphItem && curve.selected>=0?Dot+curve.selected:id,true);
         redraw();
     }
+    // Tab. Through the dots as they stand on the graph, then on to the buttons and round again.
     void step(bool back) {
         arrange();
+        if(focus==GraphItem) {
+            const int next=curve.beside(back?-1:1);
+            if(next>=0){pick(next);return;}
+        }
         int at=-1,order[16];
         unsigned n=0;
         static const int all[]={GraphItem,PitchField,LoudField,SharpField,VolumeField,HelpItem,UndoItem,DeviceItem,SoundItem,FlatItem,SideA,SideB,PowerItem};
         for(int id:all)if(Item* i=item(id))if(i->enabled && i->focusable){if(id==focus)at=int(n);order[n++]=id;}
-        if(n)moveFocus(order[(at+int(n)+(back?-1:1))%int(n)]);
+        if(!n)return;
+        const int to=order[(at+int(n)+(back?-1:1))%int(n)];
+        // Going back in from the numbers keeps the dot they belong to.
+        if(to==GraphItem && !back && curve.count){focus=to;pick(curve.beside(-1,true));}
+        else moveFocus(to);
     }
+    // [ and ]. Whatever has the keyboard, they belong to the picked dot.
+    void widen(int way,bool fine) {
+        if(asking || menu.count || editing || locked || busy() || curve.selected<0)return;
+        keys=true;
+        hideTip();
+        if(curve.nudge(0,0,fine,-way))touched(true);
+        showWidth();
+    }
+    void showWidth(){widthShown=true;SetTimer(window,WidthTimer,900,nullptr);redraw();}
     void pick(int dot) {
         if(dot<0 || dot>=int(curve.count))return;
         curve.selected=dot;editor.stepsEnded();pulse();
@@ -880,20 +931,30 @@ struct App {
             m.add(CmdDelete+about,L"Delete…");
         } else if(id==SoundItem) {
             const wchar_t* preset=editor.preset();
-            for(unsigned i=0;i<PresetCount;++i)m.add(CmdPreset+int(i),presets[i].name,true,preset && !wcscmp(preset,presets[i].name));
+            const auto offer=[&](unsigned i) {
+                Settings s;
+                s.count=presets[i].count;memcpy(s.bands,presets[i].bands,sizeof(Band)*s.count);
+                m.add(CmdPreset+int(i),presets[i].name,true,preset && !wcscmp(preset,presets[i].name)).draw(s);
+            };
+            // Flat, then the person's own, then ours. What you do with them is always in view.
+            offer(0);
             const Kept read=editor.library.read(shelf);
             for(unsigned i=1;i<shelf.count;++i)for(unsigned j=i;j && CompareStringEx(LOCALE_NAME_USER_DEFAULT,NORM_IGNORECASE,shelf.list[j].name,-1,
                 shelf.list[j-1].name,-1,nullptr,nullptr,0)==CSTR_LESS_THAN;--j){const Entry t=shelf.list[j];shelf.list[j]=shelf.list[j-1];shelf.list[j-1]=t;}
             m.rule();
             if(read==Kept::Bad)m.add(0,L"Couldn’t read your saved sounds",false);
-            for(unsigned i=0;i<shelf.count;++i)
-                m.add(CmdSaved+int(i),shelf.list[i].name,true,editor.kept && !_wcsicmp(editor.name,shelf.list[i].name)).more=true;
+            for(unsigned i=0;i<shelf.count;++i) {
+                Row& r=m.add(CmdSaved+int(i),shelf.list[i].name,true,editor.kept && !_wcsicmp(editor.name,shelf.list[i].name));
+                r.more=true;r.draw(shelf.list[i].sound);
+            }
+            for(unsigned i=1;i<PresetCount;++i){if(presets[i].group!=presets[i-1].group)m.rule();offer(i);}
+            const unsigned sounds=m.count;
             m.rule();
             m.add(CmdSave,L"Save\tCtrl+S",!editor.clean() && read!=Kept::Bad);
             m.add(CmdSaveAs,L"Save as…\tCtrl+Shift+S",read!=Kept::Bad);
-            m.rule();
-            m.add(CmdCopy,L"Copy sound as text\tCtrl+C");
-            m.add(CmdPaste,L"Paste sound from text\tCtrl+V",IsClipboardFormatAvailable(CF_UNICODETEXT));
+            m.add(CmdCopy,L"Copy EQ settings\tCtrl+C");
+            m.add(CmdPaste,L"Paste EQ settings\tCtrl+V"); // Never greyed out: with nothing to paste, it says so.
+            m.pinned=m.count-sounds;
         } else if(id==VolumeField || id==VolumeSlider) {
             m.add(CmdLevel,L"Set back to 0",editor.volume()!=0);
         } else if(id==BoxMenu) {
@@ -939,7 +1000,8 @@ struct App {
         m.wide=0;
         for(unsigned i=0;i<m.count;++i) {
             const Row& r=m.rows[i];
-            m.wide=fmax(m.wide,30+wide(r.text,plain)+(r.keys[0]?wide(r.keys,ends)+30:r.more?32:16)+2*Menu::Edge);
+            const double in=r.cmd==CmdBack?26:Menu::Indent;
+            m.wide=fmax(m.wide,in+wide(r.text,r.ticked || r.cmd==CmdBack?strong:plain)+(r.keys[0]?wide(r.keys,ends)+38:r.drawn?m.aside()+Menu::Shape+22:16)+2*Menu::Edge);
         }
         m.wide=fmin(m.wide,420);
     }
@@ -1453,7 +1515,7 @@ struct App {
         if(onTop(id))shape=i->enabled && (isRow(id) || id==AskNo || id==AskYes)?IDC_HAND:IDC_ARROW;
         else if(locked)shape=IDC_WAIT;
         else if(curve.sliding)shape=IDC_SIZENS;
-        else if(curve.dragging)shape=curve.sideways?IDC_SIZEWE:IDC_SIZENS;
+        else if(curve.dragging)shape=IDC_SIZEALL;
         else if(curve.pulling || ghost)shape=IDC_SIZENS;
         else if(id==GraphItem)shape=curve.hit(p)>=0?IDC_HAND:IDC_ARROW;
         else if(i && i->enabled && id!=StatusItem)shape=IDC_HAND;
@@ -1517,7 +1579,7 @@ struct App {
         }
         if(id==GraphItem) {
             focus=GraphItem;
-            const bool began=curve.press(p,twice,precise,held(VK_MENU));
+            const bool began=curve.press(p,twice,precise);
             if(began)SetCapture(window);
             ghost=curve.pulling;
             touched();
@@ -1542,7 +1604,7 @@ struct App {
                 const Item* i=item(id);
                 if(i && i->focusable)focus=id;
                 // The dots at the end of a saved sound open its own page.
-                if(i && isRow(id))chooseRow(unsigned(id-RowItem),p->x>i->at.x+i->at.w-30);
+                if(i && isRow(id))chooseRow(unsigned(id-RowItem),p->x>i->at.x+i->at.w-Menu::More);
                 else activate(id);
             }
         }
@@ -1554,7 +1616,7 @@ struct App {
         if(GetCapture()==window)ReleaseCapture();
         refresh();
     }
-    bool key(WPARAM w,bool alt=false) {
+    bool key(WPARAM w) {
         const bool ctrl=held(VK_CONTROL),shift=held(VK_SHIFT),listed=tipShown && tipFor==HelpItem;
         keys=true;
         hideTip();
@@ -1582,22 +1644,19 @@ struct App {
         if(w=='B'){activate(PowerItem);return true;}
         const int up=(w==VK_UP)-(w==VK_DOWN),right=(w==VK_RIGHT)-(w==VK_LEFT);
         // After a click on a button, the arrows still belong to the graph. Tab is how they leave it.
-        if((up || right) && (alt || (!showFocus && !(focus>=PitchField && focus<=VolumeField))))focus=GraphItem;
         const bool number=focus>=PitchField && focus<=VolumeField;
-        if(right && number && focus!=VolumeField){showFocus=true;pick(curve.beside(right));return true;}
+        if((up || right) && !showFocus && !number)focus=GraphItem;
         if(focus!=GraphItem) {
             if(w==VK_RETURN || w==VK_SPACE){showFocus=true;activate(focus);return true;}
-            if(up && number){showFocus=true;adjust(focus,up,shift);return true;}
-            if(right && focus==VolumeField){showFocus=true;adjust(focus,right,shift);return true;}
+            if((up || right) && number){showFocus=true;adjust(focus,up?up:right,shift);return true;}
             if(right && (focus==SideA || focus==SideB)){showFocus=true;focus=right>0?SideB:SideA;activate(focus);access(focus,true);return true;}
             if(up<0 && (focus==DeviceItem || focus==SoundItem)){activate(focus);return true;}
             return false;
         }
-        // Left and Right pick a dot, Up and Down set its loudness. Alt turns them to pitch and sharpness.
+        // The arrows move the dot the way they point, as the mouse does.
         if(up || right) {
             showFocus=true;
-            if(right && !alt)pick(curve.beside(right));
-            else if(alt?curve.nudge(right,0,shift,up):curve.nudge(0,up,shift))touched(true);
+            if(curve.nudge(right,up,shift))touched(true);
             redraw();
             return true;
         }
@@ -1624,6 +1683,8 @@ struct App {
         const COLORREF title=paint_.contrast?0xFFFFFFFF:gdi(paint_.back);
         DwmSetWindowAttribute(window,20,&dark,sizeof dark);
         DwmSetWindowAttribute(window,35,&title,sizeof title);
+        const int corners=3; // Windows 11's smaller window corners, to match the ones inside.
+        DwmSetWindowAttribute(window,33,&corners,sizeof corners);
         redraw();
     }
     LRESULT handle(UINT message,WPARAM w,LPARAM l) {
@@ -1663,6 +1724,7 @@ struct App {
                     if(!locked && editor.tick(quiet)){if(wcscmp(was,editor.id)){pulse();access(DeviceItem);}refresh();}
                 }
                 else if(w==TipTimer){KillTimer(window,TipTimer);tipShown=item(tipFor)!=nullptr;redraw();}
+                else if(w==WidthTimer){KillTimer(window,WidthTimer);widthShown=false;redraw();}
                 else if(w==NoticeTimer){KillTimer(window,NoticeTimer);if(!job && editing!=NameField){editor.say(L"");refresh();}}
                 return 0;
             case WM_LBUTTONDOWN:case WM_LBUTTONDBLCLK:pressAt(at(l),message==WM_LBUTTONDBLCLK,w&MK_SHIFT);return 0;
@@ -1694,7 +1756,7 @@ struct App {
                     return 0;
                 }
                 if(locked || editing || asking || busy())return 0;
-                if(id==GraphItem){if(curve.wheel(p,notches,w&MK_SHIFT))touched(true);}
+                if(id==GraphItem){if(curve.wheel(p,notches,w&MK_SHIFT))touched(true);showWidth();}
                 else if(id>=PitchField && id<=VolumeSlider) {
                     // Touchpads send many small steps. Wait for a whole one.
                     wheelLeft+=notches;
@@ -1715,9 +1777,10 @@ struct App {
                 if(asking && l&1<<30)return 0; // Still held from before. That answers nothing.
                 if(key(w))return 0;
                 break;
-            case WM_SYSKEYDOWN:if(w>=VK_LEFT && w<=VK_DOWN && key(w,true))return 0;break;
+            // As typed, so they work wherever a keyboard keeps them. With Shift they are { and }.
+            case WM_CHAR:if(w=='[' || w==']' || w=='{' || w=='}'){widen(w==']' || w=='}'?1:-1,w=='{' || w=='}');return 0;}break;
             case WM_SYSCOMMAND:
-                // Alt is part of a drag here. Letting go of it alone must not open the window menu.
+                // Alt does nothing by itself. Windows would open the window menu and take the arrow keys with it.
                 if((w&0xFFF0)==SC_KEYMENU && !l)return 0;
                 // Alt+Space, and a click on the icon in the title bar.
                 if((w&0xFFF0)==SC_MOUSEMENU || (w&0xFFF0)==SC_KEYMENU) {

@@ -28,7 +28,7 @@ try {
     $range=[Windows.Automation.RangeValuePattern]::Pattern
 
     Assert ((Find 'Device').GetCurrentPattern($value).Current.Value -eq 'Headphones (WH-1000XM3)') 'the device is read out'
-    Assert ((Find 'Sound').GetCurrentPattern($value).Current.Value -eq 'Electronic') 'the sound is read out'
+    Assert ((Find 'Sound').GetCurrentPattern($value).Current.Value -eq 'Electronic (old)') 'the sound is read out'
     $graph=Find 'Sound curve'
     $dots=$graph.FindAll('Children',[Windows.Automation.Condition]::TrueCondition)
     Assert ($dots.Count -eq 4 -and $dots[0].Current.Name -eq 'Dot 1 of 4, 60 Hz') 'every dot has a name'
@@ -52,7 +52,7 @@ try {
     $slider=(Find 'Volume').GetCurrentPattern($range)
     Assert ($slider.Current.Minimum -eq -24 -and $slider.Current.Maximum -eq 12) 'the volume is a slider'
     Assert ((Find 'Volume').Current.Orientation -eq 'Vertical') 'an upright one'
-    Assert ((Find 'Shortcuts').Current.HelpText -like '*Change pitch: Alt+drag.*Undo: Ctrl+Z.*') 'the shortcuts are read out'
+    Assert ((Find 'Shortcuts').Current.HelpText -like '*Pick a dot: Tab.*Undo: Ctrl+Z.*') 'the shortcuts are read out'
     $slider.SetValue(-6)
     Assert ($slider.Current.Value -eq -6 -and (Find 'Overall volume').GetCurrentPattern($value).Current.Value -eq "$([char]0x2212)6.0 dB") 'and its number follows'
     (Find 'Sound').GetCurrentPattern($invoke).Invoke()

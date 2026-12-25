@@ -15,17 +15,17 @@ Use [Zig 0.15.2](https://ziglang.org/download/) and the [Windows headers](../aud
 
 - **Add a dot:** pull the line, right-click it, or press Insert.
 - **Remove a dot:** right-click it, or press Delete. Ctrl+Z undoes.
-- **Change a dot:** drag for loudness, Alt-drag for pitch, scroll for width. The shaded strip shows how much of the sound it moves. Shift is finer. Click a number below the graph to type it.
-- **Bass and treble:** pull either end of the line. Alt-drag sideways moves where it starts.
+- **Change a dot:** drag up or down for loudness, sideways for pitch, and scroll for width. The pitch holds until the mouse has clearly gone sideways. While a dot is in use, a shaded strip shows how much of the sound it moves. Shift is finer. Click a number below the graph to type it.
+- **Bass and treble:** pull either end of the line. Dragging sideways moves where it starts.
 - **Volume:** drag the bar beside the graph, and the whole curve moves with it. Right-click returns it to 0.
 - **Cancel:** right-click during a drag, or in a menu or box.
-- **Paste:** Ctrl+V reads Equalizer APO `Preamp` and `Filter` lines. Text it can't read exactly changes nothing.
+- **Paste EQ settings,** or Ctrl+V, reads Equalizer APO `Preamp` and `Filter` lines. A dot beyond Phase's limits moves to the nearest one, and it says so. Text it can't read changes nothing.
 - **The light** beside the device name is green while Phase shapes the sound, grey while it waits for something to play, and amber when something needs a look. The line at the bottom only speaks up then.
 - **Flat:** one click sets the version you're on back to zero. Undo brings the sound and its name back.
 - **Devices** that are switched off or unplugged stay in the menu, greyed out, if they have a sound of their own. A new one shows **Set up** when Windows switches to it. If Windows takes an old device for a new one, such as after pairing again, it gets its old sound back.
 - **The window** opens where you left it, at the same size. If that screen has gone, it moves to one that's there.
 - **Updates:** the device menu has **Check for updates**. It reads GitHub's public list of releases and opens the download page if there is a newer one. Phase never goes online otherwise.
-- **Keyboard:** Tab moves between controls. Left and Right pick a dot, Up and Down change it, and with Alt held they change pitch and width. B turns EQ on or off, and Ctrl+1 and Ctrl+2 pick A or B. F1, or pointing at **?**, lists the shortcuts.
+- **Keyboard:** Tab goes through the dots from left to right, then on to the buttons. End, then Tab, skips the dots. Up and Down change loudness, Left and Right change pitch, and [ and ] make a dot narrower or wider. B turns EQ on or off, and Ctrl+1 and Ctrl+2 pick A or B. F1, or pointing at **?**, lists the shortcuts.
 
 ## Installing
 

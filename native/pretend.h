@@ -3,6 +3,9 @@
 
 // A pretend PC for the tests. It has three devices and no sound, and touches nothing real.
 namespace phase {
+// Where a preset is in the list, whatever order that has.
+static unsigned named(const wchar_t* name){for(unsigned i=0;i<PresetCount;++i)if(!wcscmp(presets[i].name,name))return i;abort();}
+static const unsigned Warm=named(L"Warm"),Clarity=named(L"Clarity"),Electronic=named(L"Electronic");
 #define PHASE_FAKE(n) L"{0.0.0.00000000}.{0000000" n L"-0000-0000-0000-000000000000}"
 struct Pretend final: System {
     struct One {

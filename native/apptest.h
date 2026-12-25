@@ -111,6 +111,8 @@ static void drive(App& app,Pretend& pc) {
     const auto type=[&](int id,const wchar_t* text,WPARAM end){app.openBox(id);need(app.box && app.editing==id,"the box opens");
         SetWindowTextW(app.box,text);SendMessageW(app.box,EM_SETMODIFY,TRUE,0);SendMessageW(app.box,WM_KEYDOWN,end,0);};
     Curve& c=app.curve;
+    // Four dots that never change, so a preset can be retuned without touching any of this.
+    const auto sample=[&]{app.editor.choosePreset(0);c.load(oldPresets[2].bands,oldPresets[2].count);app.touched();app.refresh();};
 
     need(c.count==10 && c.selected==5 && app.editor.linked && !pc.writes,"opens flat and quiet");
     Point p=c.handle(5);
@@ -127,6 +129,15 @@ static void drive(App& app,Pretend& pc) {
     p=c.handle(5);
     send(WM_LBUTTONDOWN,MK_LBUTTON,where(p));send(WM_LBUTTONUP,0,where({p.x,p.y+2*quarter}));
     need(fabs(c.bands[5].db+6)<.1,"a quick flick counts");
+    // Both ways at once, in one Undo.
+    const Settings before_=c.settings();
+    p=c.handle(5);
+    send(WM_LBUTTONDOWN,MK_LBUTTON,where(p));
+    for(int i=1;i<=8;++i){send(WM_MOUSEMOVE,MK_LBUTTON,where({p.x+i*10,p.y-i*10}));if(i%3==0)apply();}
+    need(app.widthWanted(),"the width shows during a drag");
+    send(WM_LBUTTONUP,0,where({p.x+80,p.y-80}));
+    need(fabs(c.x(c.bands[5].hz)-p.x-80)<1.5 && c.bands[5].db>before_.bands[5].db+1,"a dot follows the mouse both ways");
+    need(app.editor.undo(false) && c.settings().is(before_),"and the whole drag is one undo");app.refresh();
     p=c.handle(5);
     send(WM_LBUTTONDOWN,MK_LBUTTON,where(p));ReleaseCapture();
     need(!c.dragging,"losing the mouse ends the drag");
@@ -153,25 +164,43 @@ static void drive(App& app,Pretend& pc) {
     menu({line.x,c.area.y+20},L"Remove flat dots");need(c.count==1,"clear the flat ones");
     send(WM_KEYDOWN,VK_INSERT);need(c.count==2,"Insert adds");send(WM_KEYDOWN,VK_DELETE);need(c.count==1,"Delete removes");
     send(WM_KEYDOWN,VK_UP);need(fabs(c.bands[0].db-6.5)<.1,"arrow keys work");
-    app.editor.choosePreset(3);app.refresh();
+    sample();
     send(WM_KEYDOWN,VK_HOME);need(c.selected==0,"Home");send(WM_KEYDOWN,VK_NEXT);need(c.selected==1,"Page Down");send(WM_KEYDOWN,VK_PRIOR);send(WM_KEYDOWN,VK_PRIOR);need(c.selected==3,"Page Up wraps");
-    // The whole sound from the arrow keys.
-    send(WM_KEYDOWN,VK_RIGHT);need(c.selected==3 && c.bands[3].hz==10500,"Right stops at the last dot");
-    send(WM_KEYDOWN,VK_LEFT);need(c.selected==2 && c.bands[2].hz==3200,"Left picks the dot before it");
-    send(WM_KEYDOWN,VK_UP);need(c.bands[2].db==1.5,"Up is louder");
-    send(WM_KEYDOWN,VK_LEFT);send(WM_KEYDOWN,VK_DOWN);need(c.selected==1 && c.bands[1].db==-2.5,"Down is quieter");
+    // The whole sound from the keyboard. Tab goes through the dots, then on to the buttons and round again.
+    send(WM_KEYDOWN,VK_HOME);send(WM_KEYDOWN,VK_TAB);need(c.selected==1 && app.focus==GraphItem,"Tab picks the next dot");
+    send(WM_KEYDOWN,VK_TAB);send(WM_KEYDOWN,VK_TAB);need(c.selected==3 && app.focus==GraphItem,"and the ones after it");
+    send(WM_KEYDOWN,VK_TAB);need(c.selected==3 && app.focus==PitchField,"then leaves the graph");
+    app.step(true);need(c.selected==3 && app.focus==GraphItem,"Shift+Tab goes back to the same dot");
+    app.step(true);need(c.selected==2 && app.focus==GraphItem,"and then to the one before");
+    send(WM_KEYDOWN,VK_END);send(WM_KEYDOWN,VK_TAB);need(app.focus==PitchField,"End, then Tab, skips the rest");
+    for(int i=0;app.focus!=GraphItem;++i){need(i<16,"Tab comes round");send(WM_KEYDOWN,VK_TAB);}
+    need(c.selected==0,"and starts at the first dot");
+    app.step(true);need(app.focus==PowerItem,"Shift+Tab from the first dot goes round the other way");
+    app.focus=GraphItem;app.pick(2);
+    send(WM_KEYDOWN,VK_UP);need(c.bands[2].db==1.5 && c.bands[2].hz==3200,"Up is louder");
+    app.pick(1);send(WM_KEYDOWN,VK_DOWN);need(c.selected==1 && c.bands[1].db==-2.5,"Down is quieter");
     need(app.editor.undo(false) && c.bands[1].db==-2 && c.bands[2].db==1.5,"each dot undoes on its own");
-    app.pick(1);
-    send(WM_SYSKEYDOWN,VK_UP);need(c.selected==1 && fabs(c.bands[1].q-1.15)<1e-9 && c.bands[1].db==-2,"Alt+Up is sharper");
-    send(WM_SYSKEYDOWN,VK_LEFT);need(c.selected==1 && c.bands[1].hz<320 && c.bands[1].hz>300,"Alt+Left is lower in pitch");
-    for(int i=0;i<60;++i)send(WM_SYSKEYDOWN,VK_LEFT);
+    app.pick(1);app.arrange();
+    need(!app.widthWanted(),"the width isn't marked at rest");
+    send(WM_CHAR,'[');need(c.selected==1 && fabs(c.bands[1].q-1.15)<1e-9 && c.bands[1].db==-2 && app.widthWanted(),"[ is narrower, and shows it");
+    send(WM_CHAR,']');need(fabs(c.bands[1].q-1)<1e-9,"] is wider");
+    send(WM_CHAR,'}');need(c.bands[1].q<1 && c.bands[1].q>.95,"Shift makes it finer");
+    send(WM_TIMER,WidthTimer);need(!app.widthWanted(),"and the marks go again");
+    const Band alone=c.bands[1];
+    const WPARAM arrows[]={VK_UP,VK_DOWN,VK_LEFT,VK_RIGHT};
+    for(WPARAM k:arrows)send(WM_SYSKEYDOWN,k,1<<29);
+    need(c.selected==1 && same(c.bands[1],alone),"Alt does nothing in the graph");
+    send(WM_KEYDOWN,VK_LEFT);need(c.selected==1 && c.bands[1].hz<320 && c.bands[1].hz>300 && c.bands[1].db==-2,"Left is lower in pitch");
+    for(int i=0;i<60;++i)send(WM_KEYDOWN,VK_LEFT);
     need(c.selected==1 && c.bands[1].hz<60,"a dot can pass another");
-    send(WM_KEYDOWN,VK_LEFT);need(c.selected==1,"and is then the first");
-    send(WM_KEYDOWN,VK_RIGHT);need(c.selected==0,"the order is what the graph shows");
-    click(SideA);need(!app.showFocus,"a click hides the keyboard ring");
-    send(WM_KEYDOWN,VK_RIGHT);need(c.selected==2 && !app.editor.isB && app.focus==GraphItem,"after a click the arrows still edit");
-    app.focus=LoudField;app.showFocus=true;send(WM_KEYDOWN,VK_LEFT);need(c.selected==0 && app.focus==LoudField,"a number field can change dot too");
-    app.focus=GraphItem;app.editor.choosePreset(3);app.refresh();
+    need(wcsstr(app.item(Dot+1)->name,L"Dot 1 of 4") && wcsstr(app.item(Dot)->name,L"Dot 2 of 4"),"and is then called the first");
+    send(WM_KEYDOWN,VK_TAB);need(c.selected==0,"Tab follows what the graph shows");
+    app.pick(2);click(SideA);need(!app.showFocus,"a click hides the keyboard ring");
+    const double tone=c.bands[2].hz;
+    send(WM_KEYDOWN,VK_RIGHT);need(c.selected==2 && c.bands[2].hz>tone && !app.editor.isB && app.focus==GraphItem,"after a click the arrows still edit");
+    const double level=c.bands[2].db;
+    app.focus=LoudField;app.showFocus=true;send(WM_KEYDOWN,VK_LEFT);need(c.selected==2 && c.bands[2].db==level-.5 && app.focus==LoudField,"in a number the arrows change that number");
+    app.focus=GraphItem;sample();
     send(WM_MOUSEMOVE,0,where(c.handle(0)));need(app.tipFor==Dot && !app.tipShown && wcsstr(app.item(Dot)->tip,L"60 Hz   +4.0 dB"),"a dot explains itself");
     send(WM_TIMER,TipTimer);need(app.tipShown,"after a moment");
     send(WM_KEYDOWN,VK_HOME);need(!app.tipShown,"and gets out of the way");app.showFocus=false;app.pick(3);
@@ -200,8 +229,8 @@ static void drive(App& app,Pretend& pc) {
     SendMessageW(app.box,WM_RBUTTONDOWN,MK_RBUTTON,0);SendMessageW(app.box,WM_RBUTTONUP,0,0);need(!app.editing && !app.menu.count && c.bands[3].db==-3,"right-click leaves a number as it was");
     app.openBox(LoudField);SetWindowTextW(app.box,L"7");SendMessageW(app.box,EM_SETMODIFY,TRUE,0);
     back({c.area.x+200,c.area.y+20});need(!app.editing && !app.menu.count && c.bands[3].db==-3,"anywhere");
-    p=c.handle(3);send(WM_LBUTTONDOWN,MK_LBUTTON,where(p));send(WM_MOUSEMOVE,MK_LBUTTON,where({p.x,p.y-30}));need(c.bands[3].db>-3,"a drag under way");
-    back({p.x,p.y-30});need(c.bands[3].db==-3 && !c.dragging && !app.menu.count && GetCapture()!=app.window,"right-click puts the dot back");
+    p=c.handle(3);send(WM_LBUTTONDOWN,MK_LBUTTON,where(p));send(WM_MOUSEMOVE,MK_LBUTTON,where({p.x+60,p.y-30}));need(c.bands[3].db>-3 && c.bands[3].hz>1100,"a drag under way, both ways");
+    back({p.x+60,p.y-30});need(c.bands[3].db==-3 && c.bands[3].hz==1000 && !c.dragging && !app.menu.count && GetCapture()!=app.window,"right-click puts the dot back");
     send(WM_MOUSEMOVE,MK_LBUTTON,where({p.x,p.y-60}));send(WM_LBUTTONUP,0,where({p.x,p.y-60}));need(c.bands[3].db==-3,"and it stays there");
     click(SoundItem);back(middle_(RowItem+2));need(!app.menu.count && c.bands[3].db==-3,"right-click closes a menu and chooses nothing");
     click(SoundItem);back({c.area.x+200,c.area.y+c.area.h-5});need(!app.menu.count,"outside it too");
@@ -309,11 +338,11 @@ static void drive(App& app,Pretend& pc) {
     menu(c.handle(unsigned(c.selected)),L"Change just around here");need(c.bands[c.selected].kind==Bell && c.bands[c.selected].q==1 && wcsstr(menuText,L"[x]Change all the bass"),"turn it into an ordinary dot");
     menu(c.handle(unsigned(c.selected)),L"Change all the treble");need(c.bands[c.selected].kind==High && c.bands[c.selected].q==.7,"or the other way round");
     puts("PASS all the bass or treble, from the ends of the line");
-    app.editor.choosePreset(3);app.refresh();c.selected=3;c.replace({1000,-3,2});app.touched();
+    sample();c.selected=3;c.replace({1000,-3,2});app.touched();
 
     app.openBox(NameField);SetWindowTextW(app.box,L"  Late night ");SendMessageW(app.box,WM_KEYDOWN,VK_RETURN,0);
     need(app.editor.kept && !wcscmp(app.editor.name,L"Late night") && app.editor.clean() && !questions,"save a sound");
-    app.editor.choosePreset(1);
+    app.editor.choosePreset(Warm);
     app.openBox(NameField);SetWindowTextW(app.box,L"late NIGHT");answer=false;SendMessageW(app.box,WM_KEYDOWN,VK_RETURN,0);
     need(questions==1 && !app.editor.kept,"replacing asks first");answer=true;
     app.openBox(NameField);SetWindowTextW(app.box,L"Unfinished");SetFocus(app.window);need(!app.editing && !app.editor.kept,"clicking away from a name saves nothing");
@@ -331,9 +360,30 @@ static void drive(App& app,Pretend& pc) {
     app.showFocus=false;
     puts("PASS saving, loading, A and B, and the EQ switch");
 
+    // A small picture of each sound, true to its curve. Commands have none.
+    click(SoundItem);
+    {const Row *flat=&app.menu.rows[row(L"Flat")],*loud=&app.menu.rows[row(L"Electronic")],*own=&app.menu.rows[row(L"Late night")];
+        bool level=true;
+        for(float v:flat->shape)level&=v==0;
+        need(flat->drawn && level,"Flat is drawn as a flat line");
+        const double deep=20*pow(1000,4./Row::Steps); // 63 Hz.
+        Curve e;e.load(presets[Electronic].bands,presets[Electronic].count);
+        need(loud->drawn && fabs(loud->shape[4]-e.at(deep)/Row::Tall)<1e-6 && loud->shape[4]>.25,"a preset is drawn as it sounds");
+        need(own->drawn && own->more && !app.menu.rows[row(L"Copy")].drawn,"so is a saved sound, and nothing else");}
+    // Their own sounds come before ours, and saving and pasting stay in view wherever the list is.
+    need(row(L"Flat")==0 && row(L"Late night")==1 && row(L"Warm")>1,"your own sounds come first");
+    {const int paste=row(L"Paste EQ settings"),last=row(L"Small speakers");
+        need(paste>last && app.menu.rows[paste].enabled,"pasting is always offered");
+        static const double ends[]={0,1e6};
+        for(double at:ends) {
+            app.menu.scroll=at;app.arrange();
+            for(int i=int(app.menu.count-app.menu.pinned);i<int(app.menu.count);++i)need(app.item(RowItem+i) && app.item(RowItem+i)->at.h==Menu::High,"commands stay in view");
+            for(int i=0;i<=last;++i)if(const Item* s=app.item(RowItem+i))need(s->at.y+s->at.h<=app.menu.split()+.01,"and sounds never run under them");
+        }
+        need(app.item(RowItem+last) && app.item(RowItem+last)->at.h==Menu::High,"the last sound can be reached");}
     // A saved sound's own page: right-click, the dots at its end, or Right.
     const Settings mine=c.settings();
-    click(SoundItem);right(middle_(RowItem+row(L"Late night")));
+    send(WM_KEYDOWN,VK_ESCAPE);click(SoundItem);right(middle_(RowItem+row(L"Late night")));
     need(app.menu.page>=0 && take(L"Rename") && app.editing==NameField,"right-click a saved sound to rename it");
     wchar_t typed[64];GetWindowTextW(app.box,typed,64);need(!wcscmp(typed,L"Late night"),"starting from its name");
     SetWindowTextW(app.box,L"Night");SendMessageW(app.box,WM_KEYDOWN,VK_RETURN,0);
@@ -399,7 +449,7 @@ static void drive(App& app,Pretend& pc) {
     need(!wcsstr(asked,L"safety setting"),"the Windows setting only comes up when it must change");
 
     // The same speakers again, but new to Windows. They need setting up, and keep their sound.
-    app.editor.choosePreset(1);app.editor.saveDraft();
+    app.editor.choosePreset(Warm);app.editor.saveDraft();
     const Settings had=c.settings();
     pc.devices[1].connected=false;copy(pc.devices[2].name,pc.devices[1].name);pc.now=2;
     pc.clock+=1000;send(WM_TIMER,WatchTimer);
@@ -468,7 +518,7 @@ static void pictures(App& app,Pretend& pc,const wchar_t* folder) {
     const auto look=[&]{for(int i=0;i<3;++i){pc.clock+=1100;app.editor.tick(false);}app.pulseAt=0;};
     app.editor.say(L"");app.showFocus=false;app.hover=None;
     app.editor.choosePreset(0);look();picture(app,folder,L"1-flat",804,521,1);
-    app.editor.choosePreset(3);app.curve.selected=1;
+    app.editor.choosePreset(Electronic);app.curve.selected=1;
     app.curve.replace({104.76,-2.66,.75});app.editor.edited();app.editor.apply();look();picture(app,folder,L"2-working",804,521,1);
     app.ghost=true;picture(app,folder,L"3-pull",804,521,1.5f);app.ghost=false;
     {
@@ -501,17 +551,19 @@ static void pictures(App& app,Pretend& pc,const wchar_t* folder) {
         app.menu.current=row;picture(app,folder,name,w,h,scale);app.closeMenu();
     };
     app.inside=false;
+    app.editor.choosePreset(named(L"Quiet listening"));look();shot(L"33-presets",SoundItem,nullptr,int(PresetCount)-3,804,640,1);
     app.editor.choosePreset(0);app.ghost=app.inside=true;picture(app,folder,L"27-end",804,521,1);app.ghost=app.inside=false;
     app.curve.add(105,Low);app.curve.replace({105,6,.7,Low});app.touched();picture(app,folder,L"28-flat-bass",804,521,1);
-    app.editor.choosePreset(3);app.curve.add(105,Low);app.curve.replace({105,5,.7,Low});app.touched();app.editor.apply();look();
+    app.editor.choosePreset(Electronic);app.curve.add(105,Low);app.curve.replace({105,5,.7,Low});app.touched();app.editor.apply();look();
     picture(app,folder,L"14-shelf",804,521,1);
     const Point dot=app.curve.handle(unsigned(app.curve.selected)),space={app.curve.area.x+300,app.curve.area.y+30};
     app.menuDot=app.curve.selected;shot(L"15-dot-menu",GraphItem,&dot,1,804,521,1);
     app.menuDot=-1;app.menuHz=440;shot(L"16-graph-menu",GraphItem,&space,0,804,521,1.5f);
     static const wchar_t* const some[]={L"Car",L"Late night",L"Podcasts",L"XM3 corrected",L"Vinyl",L"Cricket on the radio",L"Films"};
-    for(const wchar_t* s:some)app.editor.saveAs(s,true);
+    double low=-9;
+    for(const wchar_t* s:some){app.curve.replace({105,low+=2,.7,Low});app.touched();app.editor.saveAs(s,true);} // The last one is +5 again.
     app.editor.say(L"");
-    shot(L"17-sound-menu",SoundItem,nullptr,int(PresetCount)+2,804,521,1);
+    shot(L"17-sound-menu",SoundItem,nullptr,2,804,521,1);
     shot(L"18-sound-menu-smallest",SoundItem,nullptr,2,MinWidth,MinHeight,1);
     pc.devices[1].connected=false;pc.list(app.devices);pc.devices[1].connected=true;
     shot(L"19-device-menu",DeviceItem,nullptr,1,804,521,1);
@@ -579,11 +631,11 @@ static void timing(App& app,const char* size) {
     Point p={};
     const auto release=[&]{send(WM_KEYDOWN,VK_ESCAPE);};
     scene("drag a dot",[&]{p=app.curve.handle(unsigned(app.curve.selected));send(WM_LBUTTONDOWN,MK_LBUTTON,where(p));need(app.curve.dragging,"grab for timing");},
-        [&](int i){send(WM_MOUSEMOVE,MK_LBUTTON,where({p.x,p.y+60*sin(i*.13)+4}));if(i%4==0)send(WM_TIMER,ApplyTimer);},release);
+        [&](int i){send(WM_MOUSEMOVE,MK_LBUTTON,where({p.x+90*sin(i*.07),p.y+60*sin(i*.13)+4}));if(i%4==0)send(WM_TIMER,ApplyTimer);},release);
     scene("volume",[&]{const Box t=app.track();p={t.x+2,app.curve.y(0)};send(WM_LBUTTONDOWN,MK_LBUTTON,where(p));need(app.curve.sliding,"hold the volume for timing");},
         [&](int i){send(WM_MOUSEMOVE,MK_LBUTTON,where({p.x,p.y+60*sin(i*.13)}));if(i%4==0)send(WM_TIMER,ApplyTimer);},release);
     scene("pointing",none,[&](int i){send(WM_MOUSEMOVE,0,where({app.curve.area.x+app.curve.area.w*(.5+.45*sin(i*.05)),app.curve.y(app.curve.at(1000))}));},none);
-    scene("dot picked",none,[&](int i){if(i%20==0)send(WM_KEYDOWN,i%40?VK_LEFT:VK_RIGHT);},none);
+    scene("dot picked",none,[&](int i){if(i%20==0)send(WM_KEYDOWN,i%40?VK_PRIOR:VK_NEXT);},none);
     scene("sound menu",[&]{app.activate(SoundItem);need(app.menu.count,"a menu for timing");},
         [&](int i){const Box b=app.menu.box(unsigned(i+20)%app.menu.count);send(WM_MOUSEMOVE,0,where({b.x+20,b.y+b.h/2}));},release);
     scene("shortcuts",[&]{app.showHelp();},[](int){},[&]{app.hideTip();});
@@ -880,9 +932,9 @@ int wmain(int count,wchar_t** words) {
     // Windows slows down windows at the back to save power. Ask for what the one in use gets.
     PROCESS_POWER_THROTTLING_STATE full={PROCESS_POWER_THROTTLING_CURRENT_VERSION,PROCESS_POWER_THROTTLING_EXECUTION_SPEED,0};
     need(SetProcessInformation(GetCurrentProcess(),ProcessPowerThrottling,&full,sizeof full),"full speed");
-    if(!wcscmp(words[1],L"resizing")){app.editor.choosePreset(3);resizing(app);}
+    if(!wcscmp(words[1],L"resizing")){app.editor.choosePreset(Electronic);resizing(app);}
     else if(!wcscmp(words[1],L"pieces")) {
-        app.editor.choosePreset(3);
+        app.editor.choosePreset(Electronic);
         SetWindowPos(app.window,HWND_BOTTOM,0,0,0,0,SWP_NOSIZE|SWP_NOACTIVATE);
         static const D2D1_RENDER_TARGET_TYPE kinds[]={D2D1_RENDER_TARGET_TYPE_SOFTWARE,D2D1_RENDER_TARGET_TYPE_HARDWARE};
         for(auto kind:kinds) {
@@ -892,7 +944,7 @@ int wmain(int count,wchar_t** words) {
             pieces(app);
         }
     } else if(!wcscmp(words[1],L"measure")) {
-        app.editor.choosePreset(3);
+        app.editor.choosePreset(Electronic);
         // Software first. Memory taken by the graphics driver is not given back.
         timings(app,D2D1_RENDER_TARGET_TYPE_SOFTWARE);
         timings(app,D2D1_RENDER_TARGET_TYPE_HARDWARE);
@@ -963,7 +1015,7 @@ int wmain(int count,wchar_t** words) {
         need(lone.alone(L"Remove it?\n\nYour saved sounds are kept.",L"Remove",said) && said,"and Enter means yes");
         puts("PASS every way to answer a question, with nothing else working meanwhile");
     } else if(!wcscmp(words[1],L"stay")) {
-        app.editor.choosePreset(3);app.refresh();
+        app.curve.load(oldPresets[2].bands,oldPresets[2].count);app.touched();app.refresh(); // Four dots that never change.
         MSG m;
         puts("ready");fflush(stdout);
         SetTimer(nullptr,0,60000,[](HWND,UINT,UINT_PTR,DWORD){ExitProcess(3);}); // Never left behind.

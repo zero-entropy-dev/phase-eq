@@ -117,7 +117,7 @@ struct Curve {
     double lift=0;
     Box area={0,0,1,1};
     double range=12, line[Steps+1]={}; // The line without the volume.
-    bool dragging=false, sideways=false, pulling=false, sliding=false;
+    bool dragging=false, pulling=false, sliding=false;
 
     Settings settings() const {
         Settings s;
@@ -195,7 +195,7 @@ struct Curve {
         return count<MaxBands && p.x>=area.x-past && p.x<=area.x+area.w+past && hit(p)<0 && fabs(y(total(hz(p.x)))-p.y)<=9;
     }
     // True when a drag or a pull may begin. A press elsewhere selects the nearest pitch.
-    bool press(Point p,bool twice,bool precise,bool alongPitch) {
+    bool press(Point p,bool twice,bool precise) {
         if(dragging || pulling)return false;
         const int h=hit(p);
         if(h<0) {
@@ -213,29 +213,34 @@ struct Curve {
         before=settings();chosen=selected;
         selected=h;start=bands[h];
         if(twice){set({start.hz,0,start.q,start.kind});return false;}
-        // The direction is fixed on the press. Shift can still change mid-drag.
-        sideways=alongPitch;fine=precise;anchor=last=p;moved=false;
+        fine=precise;anchor=last=p;raised=tuned=false;
         return dragging=true;
     }
+    // Up and down is loudness, sideways is pitch. The pitch holds until the pointer has clearly
+    // gone sideways, because a hand never moves quite straight up. The dot then catches up with
+    // the pointer without a jump, and going back to where it began finds the first pitch again.
     bool drag(Point p,bool precise) {
         if(pulling) {
             if(fabs(anchor.y-p.y)<5)return false;
             pulling=false;
             const unsigned kind=end(anchor);
             if(!add(kind==Bell?hz(anchor.x):plainHz(kind),kind))return false;
-            start=bands[selected];sideways=false;fine=precise;moved=true;last=anchor;dragging=true;
+            start=bands[selected];fine=precise;raised=true;tuned=false;last=anchor;dragging=true;
         }
         if(!dragging)return false;
-        if(moved && precise!=fine){anchor=last;start=bands[selected];}
+        if(precise!=fine){anchor=last;start=bands[selected];slack=0;}
         fine=precise;
-        double distance=sideways?p.x-anchor.x:anchor.y-p.y;
-        if(!moved && fabs(distance)<3)return false;
-        moved=true;last=p;
-        if(fine)distance*=.15;
+        const double up=anchor.y-p.y,across=p.x-anchor.x;
+        raised|=fabs(up)>=3;
+        // A long way up allows more drift.
+        if(!tuned){slack=clamp(.15*fabs(up),8,20);tuned=fabs(across)>slack;}
+        if(!raised && !tuned)return false;
+        last=p;
+        const double rate=fine?.15:1;
         Band next=start;
+        if(raised)next.db+=2*range*up*rate/area.h/reach();
         // Clamp before pow. A drag far outside the window must not overflow.
-        if(sideways)next.hz*=pow(1000,clamp(distance/area.w,-2,2));
-        else next.db+=2*range*distance/area.h/reach();
+        if(tuned)next.hz*=pow(1000,clamp(caught(across)*rate/area.w,-2,2));
         return set(next);
     }
     // The scale holds still under a moving dot or graph and settles afterwards.
@@ -244,7 +249,7 @@ struct Curve {
         pulling=false;
         if(!dragging)return;
         dragging=false;
-        if(moved)changed();
+        if(raised || tuned)changed();
     }
     // Escape puts back the sound from before the press.
     void cancel() {
@@ -281,6 +286,12 @@ struct Curve {
             if(best<0 || after(i,best)==(outermost?way>0:way<0))best=i;
         }
         return best;
+    }
+    // Where a dot stands counting from the left, from 1.
+    unsigned place(unsigned i) const {
+        unsigned n=1;
+        for(unsigned k=0;k<count;++k)n+=spot(k)<spot(i) || (spot(k)==spot(i) && k<i);
+        return n;
     }
     // A new dot is flat, so adding one never changes the sound by itself.
     // Without a pitch it goes in the widest gap.
@@ -362,8 +373,14 @@ private:
     Settings before;
     int chosen=-1;
     Point anchor={},last={};
-    bool fine=false, moved=false;
-    double slideFrom=0, slideDb=0;
+    bool fine=false, raised=false, tuned=false; // The drag has begun to change the loudness, the pitch.
+    double slack=0, slideFrom=0, slideDb=0;
+
+    // Nothing within the slack, then a third faster than the pointer until it's level with it.
+    double caught(double across) const {
+        const double gone=fabs(across);
+        return gone<=slack?0:gone<4*slack?copysign((gone-slack)*4/3,across):across;
+    }
 
     void settle() {
         double peak=0;

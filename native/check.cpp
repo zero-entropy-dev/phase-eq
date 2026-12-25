@@ -32,6 +32,41 @@ static double heard(const Band* bands,unsigned n,double hz) {
     return 10*log10(out/in);
 }
 
+// Our presets: gentle, as loud as Flat, and no two alike. Loudness is ITU-R BS.1770's, on a
+// spectrum that falls away as mastered music does.
+static void ours() {
+    static const Section ear[]={{1.53512485958697,-2.69169618940638,1.19839281085285,.73248077421585,-1.00103689622397},
+        {1,-2,1,.99007225036621,-.00995254516602}};
+    constexpr unsigned N=300;
+    static double line[PresetCount][N];
+    double weight[N],total=0,loud[PresetCount];
+    const auto pitch=[](unsigned i){return 25*pow(720,i/(N-1.));};
+    for(unsigned i=0;i<N;++i) {
+        const double hz=pitch(i),o=log2(hz/120);
+        const double music=hz<60?-6*log2(60/hz):o<0?0:o<3?-1.7*o:o<5?-5.1-3.2*(o-3):-11.5-6*(o-5);
+        total+=weight[i]=pow(10,(music+decibels(ear[0],hz,48000)+decibels(ear[1],hz,48000))/10);
+    }
+    for(unsigned p=0;p<PresetCount;++p) {
+        Curve c;
+        check(c.load(presets[p].bands,presets[p].count),"every preset loads");
+        double sum=0;
+        for(unsigned i=0;i<N;++i) {
+            line[p][i]=c.at(pitch(i));
+            check(fabs(line[p][i])<=3.5,"a preset is gentle");
+            sum+=weight[i]*pow(10,line[p][i]/10);
+        }
+        loud[p]=10*log10(sum/total);
+        if(fabs(loud[p])>.55)printf("%ls is %+.2f dB\n",presets[p].name,loud[p]);
+        check(fabs(loud[p])<=.55,"a preset is as loud as Flat");
+        for(unsigned q=0;q<p;++q) {
+            double apart=0;
+            unsigned n=0;
+            for(unsigned i=0;i<N;++i)if(pitch(i)>=50 && pitch(i)<=14000){const double d=line[p][i]-loud[p]-line[q][i]+loud[q];apart+=d*d;++n;}
+            check(sqrt(apart/n)>=.85,"no two presets sound alike");
+        }
+    }
+    puts("PASS our presets are gentle, as loud as Flat, and all different");
+}
 static void maths() {
     const double pitches[]={20,31.5,1000,9000,20000},levels[]={-12,-2.5,.1,12},widths[]={.25,1,10};
     // Whole numbers of waves fit the measured second, so the meter itself adds no error.
@@ -65,10 +100,12 @@ static void gestures() {
     check(near(h.x,c.x(1000),1e-9) && near(h.y,140,1e-9) && near(c.hz(h.x),1000,1e-6),"a flat dot sits on the middle line");
     check(c.hit({h.x+13,h.y})==0 && c.hit({h.x+15,h.y})<0,"the dot is easy to grab, not too easy");
 
-    check(c.press(h,false,false,false),"grab");
-    check(!c.drag({h.x,h.y-2},false) && c.bands[0].db==0,"a shaky click changes nothing");
-    check(c.drag({h.x+90,h.y-60},false) && near(c.bands[0].db,6,1e-9) && c.bands[0].hz==1000,"up is louder, and sideways is ignored");
-    check(near(c.handle(0).y,h.y-60,1e-9),"the dot stays under the pointer");
+    check(c.press(h,false,false),"grab");
+    check(!c.drag({h.x+7,h.y-2},false) && c.bands[0].db==0 && c.bands[0].hz==1000,"a shaky click changes nothing");
+    check(c.drag({h.x+90,h.y-60},false) && near(c.bands[0].db,6,1e-9),"up is louder");
+    check(near(c.handle(0).x,h.x+90,1e-6) && near(c.handle(0).y,h.y-60,1e-9),"sideways is pitch, and the dot stays under the pointer");
+    c.drag({h.x+4,h.y-60},false);
+    check(c.bands[0].hz==1000 && near(c.bands[0].db,6,1e-9),"back near where it began it finds its pitch again");
     c.drag({h.x,h.y-5000},false);
     check(c.bands[0].db==12,"loudness stops at the top");
     c.drag({h.x,h.y+5000},false);
@@ -79,25 +116,58 @@ static void gestures() {
     check(!c.dragging && !c.drag({h.x,h.y-60},false),"nothing moves after release");
 
     // Shift slows the drag from where it is, without a jump.
-    c=one();c.press(h,false,false,false);
+    c=one();c.press(h,false,false);
     c.drag({h.x,h.y-60},false);
     c.drag({h.x,h.y-60},true);
     check(near(c.bands[0].db,6,1e-9),"pressing Shift must not jump");
     c.drag({h.x,h.y-80},true);
     check(near(c.bands[0].db,6.3,1e-9),"Shift moves at 15% speed");
     c.release();
+    c=one();c.press(h,false,false);
+    c.drag({h.x+100,h.y-60},false);c.drag({h.x+100,h.y-60},true);
+    check(near(c.handle(0).x,h.x+100,1e-6) && near(c.bands[0].db,6,1e-9),"nor may it jump sideways");
+    c.drag({h.x+120,h.y-60},true);check(near(c.handle(0).x,h.x+103,1e-6),"and sideways is as fine");
+    c.drag({h.x+120,h.y-60},false);c.drag({h.x+130,h.y-60},false);
+    check(near(c.handle(0).x,h.x+113,1e-6),"letting go of it carries on from there");
+    c.release();
 
+    // The pitch holds still until the pointer has clearly gone sideways, then nothing jumps.
     c=one(3);
-    check(c.press(c.handle(0),false,false,true),"grab for pitch");
-    c.drag({h.x+200,h.y-50},false);
-    check(near(c.bands[0].hz,10000,1e-6) && c.bands[0].db==3,"Alt changes pitch only");
+    const Point three=c.handle(0);
+    check(c.press(three,false,false),"grab for pitch");
+    c.drag({three.x+200,three.y-2},false);
+    check(near(c.bands[0].hz,10000,1e-6) && c.bands[0].db==3,"straight sideways leaves the loudness alone");
+    c.cancel();check(c.bands[0].hz==1000 && c.bands[0].db==3,"cancelling puts back both");
+    c.press(three,false,false);
+    for(int i=0;i<=80;++i)c.drag({three.x+i*.1,three.y-i},false);
+    check(c.bands[0].hz==1000 && c.bands[0].db>9,"a drag that leans a little keeps its pitch");
+    c.cancel();
+    c.press(three,false,false);
+    double seen=three.x;
+    for(double by=0;by<=60;by+=.5) {
+        c.drag({three.x+by,three.y-40},false);
+        const double now=c.handle(0).x;
+        check(now>=seen-1e-9 && now-seen<.7 && now<=three.x+by+1e-9,"the dot catches up without a jump");
+        seen=now;
+    }
+    check(near(seen,three.x+60,1e-6),"and is then under the pointer");
     c.drag({h.x+1e9,0},false);check(c.bands[0].hz==20000,"pitch stops at 20 kHz");
     c.drag({h.x-1e9,0},false);check(c.bands[0].hz==20,"pitch stops at 20 Hz");
     c.release();
 
+    // Dragged past another, the held dot stays the held one and the one on top.
+    const Band pair[]={{300,3,1},{3000,3,1}};
+    check(c.load(pair,2),"a pair to cross");
+    c.selected=1;
+    c.press(c.handle(0),false,false);
+    c.drag({c.x(3000),c.y(3)},false);
+    check(c.selected==0 && near(c.bands[0].hz,3000,1) && c.bands[1].hz==3000 && c.hit(c.handle(0))==0,"level with another, the held dot is on top");
+    c.drag({c.x(9000),c.y(3)},false);c.release();
+    check(c.selected==0 && c.bands[0].hz>8900 && c.beside(-1)==1 && c.beside(1)<0 && c.place(0)==2 && c.place(1)==1,"dots can cross, and are counted as they stand");
+
     c=one(5);
-    check(!c.press(c.handle(0),true,false,false) && c.bands[0].db==0 && !c.dragging,"a double-click resets the loudness");
-    check(!c.press({60,30},false,false,false) && c.selected==0,"a press on empty graph does not drag");
+    check(!c.press(c.handle(0),true,false) && c.bands[0].db==0 && !c.dragging,"a double-click resets the loudness");
+    check(!c.press({60,30},false,false) && c.selected==0,"a press on empty graph does not drag");
     check(c.wheel({60,30},1) && near(c.bands[0].q,1.15,1e-12),"the wheel sharpens");
     for(int i=0;i<100;++i)c.wheel({60,30},1);
     check(c.bands[0].q==10,"sharpness has a limit");
@@ -112,13 +182,13 @@ static void gestures() {
     }
     check(c.nudge(0,1,false) && c.bands[0].db==.5 && c.nudge(0,-1,true) && near(c.bands[0].db,.4,1e-12),"arrow keys change loudness");
     check(c.nudge(1,0,false) && near(c.bands[0].hz,1000*pow(2,.5/6),1e-9),"arrow keys change pitch");
-    check(c.press(c.handle(0),false,false,false) && !c.nudge(0,1,false) && !c.wheel({60,30},1),"keys and wheel wait for a drag");
+    check(c.press(c.handle(0),false,false) && !c.nudge(0,1,false) && !c.wheel({60,30},1),"keys and wheel wait for a drag");
 
     const Band two[]={{1000,12,1},{1100,0,1}},bad={1000,13,1};
     check(c.load(two,2) && c.range==12 && c.selected==1,"two bands");
     c.area={50,20,600,240};
     const double top=c.handle(1).y;
-    check(c.press(c.handle(1),false,false,false),"grab the second dot");
+    check(c.press(c.handle(1),false,false),"grab the second dot");
     c.drag({c.x(1100),top-60},false);
     check(c.range==12,"the scale holds still during a drag");
     c.release();
@@ -130,27 +200,27 @@ static void adding() {
     Curve c=one();
     const double line=c.y(0);
     check(c.onLine({200,line+6}) && !c.onLine({200,line+12}) && !c.onLine({c.handle(0).x+5,line}),"the line can be grabbed, away from dots");
-    check(c.press({200,line},false,false,false) && c.pulling && c.count==1,"a press on the line waits");
+    check(c.press({200,line},false,false) && c.pulling && c.count==1,"a press on the line waits");
     check(!c.drag({200,line-4},false) && c.count==1,"a small wobble adds nothing");
     c.release();
     check(c.count==1 && !c.pulling,"a click on the line adds nothing");
-    c.press({200,line},false,false,false);
-    check(c.drag({230,line-60},false) && c.count==2 && c.selected==0 && near(c.bands[0].db,6,1e-9) && near(c.x(c.bands[0].hz),200,.1),
-        "pulling adds a dot under the pointer and shapes it at once");
-    c.drag({230,line-30},false);
-    check(near(c.bands[0].db,3,1e-9),"the same pull keeps shaping");
+    c.press({200,line},false,false);
+    check(c.drag({205,line-60},false) && c.count==2 && c.selected==0 && near(c.bands[0].db,6,1e-9) && near(c.x(c.bands[0].hz),200,.1),
+        "pulling adds a dot where the line was held and shapes it at once");
+    c.drag({260,line-30},false);
+    check(near(c.bands[0].db,3,1e-9) && near(c.x(c.bands[0].hz),260,.1),"the same pull keeps shaping, both ways");
     c.cancel();
     check(c.count==1 && c.bands[0].hz==1000 && !c.dragging,"Escape takes the new dot away again");
-    check(!c.press({200,line},true,false,false) && c.count==1,"a double-click on the line adds nothing");
+    check(!c.press({200,line},true,false) && c.count==1,"a double-click on the line adds nothing");
 
-    check(c.press(c.handle(0),false,false,false) && c.drag({0,0},false) && c.bands[0].db==12,"a drag to undo");
+    check(c.press(c.handle(0),false,false) && c.drag({0,0},false) && c.bands[0].db==12 && c.bands[0].hz<30,"a drag to undo");
     c.cancel();
-    check(c.bands[0].db==0,"Escape puts a dragged dot back");
+    check(c.bands[0].db==0 && c.bands[0].hz==1000,"Escape puts a dragged dot back");
     check(c.add() && c.bands[0].hz==141.4 && c.selected==0 && c.bands[0].db==0,"a new dot goes in the widest gap, flat");
     check(c.remove(0) && c.count==1 && c.bands[0].hz==1000 && c.selected==0,"remove");
     check(c.remove(0) && !c.count && c.selected==-1 && !c.remove(0),"remove the last one");
     c.area={50,20,600,240};
-    check(c.press({200,c.y(0)},false,false,false) && c.drag({200,c.y(0)-40},false) && c.count==1,"the line works with no dots at all");
+    check(c.press({200,c.y(0)},false,false) && c.drag({200,c.y(0)-40},false) && c.count==1,"the line works with no dots at all");
     c.release();
     while(c.add()){}
     check(c.count==MaxBands && !c.onLine({100,c.y(c.at(c.hz(100)))}),"sixteen dots is the limit");
@@ -215,27 +285,32 @@ static void shelving() {
     check(!c.reshape(Bell) && c.reshape(Low) && c.bands[0].kind==Low && c.bands[0].q==.7 && c.bands[0].db==6 && !c.reshape(3),"a dot can become a shelf");
     const Point h=c.handle(0);
     check(h.x==c.area.x && near(h.y,c.y(c.at(20)),1e-6),"its dot sits at the bass end of the line");
-    c.press(h,false,false,false);c.drag({h.x,h.y+30},false);
-    check(near(c.handle(0).y,h.y+30,1.5),"and follows the pointer");
+    c.press(h,false,false);c.drag({h.x,h.y+30},false);
+    check(near(c.handle(0).y,h.y+30,1.5) && c.bands[0].hz==1000,"and follows the pointer");
+    const double loud=c.bands[0].db;
+    c.drag({h.x+60,h.y+30},false);
+    check(near(c.bands[0].hz,1995.26,.01) && c.bands[0].db==loud && c.handle(0).x==h.x,"sideways moves where it starts, and the dot stays at its end");
     c.release();
     // One that starts at the very edge is only half-way up there, and still keeps up.
     Curve edge=one(2);
     edge.reshape(Low);edge.replace({20,2,.7,Low});
     const Point e=edge.handle(0);
-    edge.press(e,false,false,false);edge.drag({e.x,e.y-20},false);
+    edge.press(e,false,false);edge.drag({e.x,e.y-20},false);
     check(near(edge.handle(0).y,e.y-20,1.5),"even one that starts at the edge");
-    check(!c.press(c.handle(0),true,false,false) && c.bands[0].kind==Low && c.bands[0].db==0,"a double-click keeps the shelf and flattens it");
+    check(!c.press(c.handle(0),true,false) && c.bands[0].kind==Low && c.bands[0].db==0,"a double-click keeps the shelf and flattens it");
     check(c.add(8000,High) && c.selected==1 && c.bands[1].kind==High && c.bands[1].db==0 && c.bands[1].q==.7,"add a treble shelf, flat");
 
     // The ends of the line are the bass and treble, until they have a dot.
     Curve line=one();
     const Point left={line.area.x+3,line.y(0)},last={line.area.x+line.area.w-2,line.y(0)};
     check(line.end(left)==Low && line.end(last)==High && line.end({line.area.x+40,left.y})==Bell && line.onLine(left) && line.onLine({line.area.x-6,left.y}),"both ends can be pulled");
-    check(line.press(left,false,false,false) && line.drag({left.x,left.y-40},false) && line.count==2 && line.bands[line.selected].kind==Low &&
+    check(line.press(left,false,false) && line.drag({left.x,left.y-40},false) && line.count==2 && line.bands[line.selected].kind==Low &&
         line.bands[line.selected].hz==105 && near(line.handle(unsigned(line.selected)).y,left.y-40,1.5),"pulling the left end lifts all the bass");
+    line.drag({left.x+60,left.y-40},false);
+    check(near(line.bands[line.selected].hz,105*pow(1000,.1),.01),"and the same pull sideways moves where it stops");
     line.release();
     check(line.end(left)==Bell && line.beside(1)>=0 && line.bands[line.beside(1)].kind==Bell && line.beside(-1)<0,"its dot is the first one");
-    check(line.press(last,false,false,false) && line.drag({last.x,last.y+40},false) && line.bands[line.selected].kind==High && line.beside(1)<0,"and the right end is the treble");
+    check(line.press(last,false,false) && line.drag({last.x,last.y+40},false) && line.bands[line.selected].kind==High && line.beside(1)<0,"and the right end is the treble");
     line.release();
     line.add(60,Low);
     check(line.handle(0).x!=line.handle(1).x,"two on one end sit side by side");
@@ -384,7 +459,7 @@ static void editing() {
         "a new device opens flat and nothing is written");
     const auto drag=[&](unsigned i,double by){
         const Point h=e.curve.handle(i);
-        check(e.curve.press(h,false,false,false),"grab");
+        check(e.curve.press(h,false,false),"grab");
         for(int k=1;k<=10;++k){e.curve.drag({h.x,h.y-by*k/10},false);e.edited();if(k%3==0)e.apply();}
         e.curve.release();e.dragEnded();e.apply();
     };
@@ -395,7 +470,7 @@ static void editing() {
     const Settings six=e.curve.settings();
     for(int i=0;i<8;++i){e.curve.wheel({0,0},1);e.edited(true);pc.clock+=50;}
     check(e.undo(false) && e.curve.settings().is(six),"a spin of the wheel is one undo");e.apply();
-    e.curve.press(e.curve.handle(5),false,false,false);e.curve.drag({0,0},false);e.edited();e.curve.cancel();e.dragCancelled();e.apply();
+    e.curve.press(e.curve.handle(5),false,false);e.curve.drag({0,0},false);e.edited();e.curve.cancel();e.dragCancelled();e.apply();
     check(e.curve.settings().is(six) && holds(pc,0,six) && e.undo(false) && e.curve.settings().flat(),"Escape leaves no undo step behind");
     e.undo(true);e.apply();
 
@@ -424,12 +499,12 @@ static void comparing() {
     clear();
     Pretend pc;
     Editor& e=fresh(pc);
-    e.choosePreset(1);
+    e.choosePreset(Warm);
     check(!wcscmp(e.title(),L"Warm") && e.clean() && e.enabled && e.saveAs(L"Night",false) && e.kept && !e.saveAs(L"night",false),"save under a name once");
     const Settings warm=e.curve.settings();
     e.compare(true);
     check(e.isB && !e.kept && e.curve.settings().is(warm),"B starts as a copy without the name");
-    e.choosePreset(3);
+    e.choosePreset(Electronic);
     const Settings electronic=e.curve.settings();
     for(int i=0;i<12;++i){e.compare(i%2);check(holds(pc,0,i%2?electronic:warm),"each side sounds like itself");}
     check(e.isB && e.undo(false) && e.curve.settings().is(warm),"undo in B is B's own");e.undo(true);e.apply();
@@ -469,6 +544,11 @@ static void comparing() {
     e.paste(readText(L"Filter 1: ON LSC Fc 105 Hz Gain 4 dB Q 0.7"));
     check(!e.kept && e.curve.count==1 && holds(pc,0,e.curve.settings()) && e.undo(false) && e.curve.settings().is(was),"a paste plays at once and undoes");
     e.apply();
+    // An update must not change a sound in use, nor call it something it isn't.
+    e.choosePreset(0);e.curve.load(oldPresets[0].bands,oldPresets[0].count);e.edited();e.apply();e.saveDraft();
+    Editor& later=fresh(pc);
+    check(!wcscmp(later.title(),L"Warm (old)") && later.clean() && later.canFlatten() && later.curve.count==3 && later.curve.bands[0].db==3.5,
+        "a preset from before 0.8 keeps its sound and says it's old");
     puts("PASS presets, saving, renaming, pasting, A and B, and reopening");
 }
 
@@ -477,13 +557,13 @@ static void devices() {
     Pretend pc;
     Editor& e=fresh(pc);
     wchar_t text[TextMax];
-    e.choosePreset(1);
+    e.choosePreset(Warm);
     const Settings warm=e.curve.settings();
     e.curve.nudge(0,1,false);e.edited();
     const Settings late=e.curve.settings();
     check(e.show(pc.devices[1].id) && holds(pc,0,late) && !e.curve.settings().shaped() && !e.canUndo(false),"leaving a device saves its last edit and takes no undo along");
     pc.play(pc.devices[1].id);e.picked(pc.devices[1].id,true);
-    e.choosePreset(3);
+    e.choosePreset(Electronic);
     const Settings electronic=e.curve.settings();
     pc.now=0;e.tick(false);check(!wcscmp(e.id,pc.devices[1].id),"the window waits while you are busy");
     e.status(text);check(wcsstr(text,L"but Windows is playing through Headphones"),"and says where the sound is");
@@ -521,14 +601,14 @@ static void devices() {
     check(e.refresh() && e.curve.settings().is(electronic) && !e.refresh(),"coming back to the window shows the newest sound");
     memcpy(pc.devices[0].sound,"WHAT",4);e.refresh();e.status(text);
     const int writes=pc.writes;
-    e.choosePreset(1);settle(e,pc);
+    e.choosePreset(Warm);settle(e,pc);
     check(e.stuck && !e.linked && wcsstr(text,L"left it alone") && pc.writes==writes,"an unknown sound is never overwritten");
     pc.devices[0].size=0;
 
     // A device without Phase is a preview until it is set up.
     pc.now=2;settle(e,pc);e.status(text);
     check(!e.linked && wcsstr(text,L"isn’t set up on Dock & Monitor") && !e.canToggle(),"a device without Phase is a preview");
-    e.choosePreset(1);check(pc.writes==writes,"a preview writes nothing");
+    e.choosePreset(Warm);check(pc.writes==writes,"a preview writes nothing");
     pc.devices[2].ready=true;settle(e,pc);check(e.linked && !wcscmp(e.id,pc.devices[2].id) && !e.enabled,"setup from elsewhere is noticed");
     pc.devices[2].ready=false;settle(e,pc);check(!e.linked,"so is removal");
 
@@ -623,9 +703,9 @@ static void flattening() {
     Pretend pc;
     Editor& e=fresh(pc);
     check(!e.canFlatten(),"nothing to clear at first");
-    e.choosePreset(1);e.saveAs(L"Films",true);
+    e.choosePreset(Warm);e.saveAs(L"Films",true);
     const Settings films=e.curve.settings();
-    e.compare(true);e.choosePreset(3);
+    e.compare(true);e.choosePreset(Electronic);
     const Settings other=e.curve.settings();
     e.compare(false);
     check(e.canFlatten(),"a saved sound can be cleared");
@@ -644,7 +724,7 @@ static void flattening() {
 
     // Devices that are switched off. Only those with a sound of their own are worth listing.
     static Devices d;
-    e.choosePreset(1);e.saveDraft();
+    e.choosePreset(Warm);e.saveDraft();
     e.show(pc.devices[1].id);
     pc.devices[0].connected=pc.devices[1].connected=false;
     pc.list(d);check(d.count==3 && !d.list[0].away && d.list[1].away && d.list[2].away,"connected ones come first");
@@ -660,9 +740,9 @@ static void returning() {
     clear();
     Pretend pc;
     Editor& e=fresh(pc);
-    e.choosePreset(1);e.saveAs(L"Films",true);
+    e.choosePreset(Warm);e.saveAs(L"Films",true);
     const Settings films=e.curve.settings();
-    e.compare(true);e.choosePreset(3);const Settings other=e.curve.settings();e.compare(false);e.saveDraft();
+    e.compare(true);e.choosePreset(Electronic);const Settings other=e.curve.settings();e.compare(false);e.saveDraft();
     again(pc,0,2);settle(e,pc);e.status(text);
     check(!wcscmp(e.id,pc.devices[2].id) && e.linked && e.enabled && holds(pc,2,films) && e.kept && !wcscmp(e.title(),L"Films") && e.clean(),"the same headphones get their sound and its name back");
     check(e.returned && wcsstr(text,L"with the sound it had before"),"and the window says so");
@@ -677,7 +757,7 @@ static void returning() {
     clear();
     Pretend next;
     Editor& f=fresh(next);
-    f.choosePreset(3);const Settings electronic=f.curve.settings();f.saveDraft();
+    f.choosePreset(Electronic);const Settings electronic=f.curve.settings();f.saveDraft();
     again(next,0,2);
     Editor& reopened=fresh(next);
     check(reopened.returned && holds(next,2,electronic),"opening the app later does the same");
@@ -687,8 +767,8 @@ static void returning() {
     Pretend many;
     copy(many.devices[1].name,many.devices[0].name);
     Editor& g=fresh(many);
-    g.choosePreset(1);g.saveDraft();Sleep(20);
-    g.show(many.devices[1].id);g.choosePreset(2);const Settings clarity=g.curve.settings();g.saveDraft();
+    g.choosePreset(Warm);g.saveDraft();Sleep(20);
+    g.show(many.devices[1].id);g.choosePreset(Clarity);const Settings clarity=g.curve.settings();g.saveDraft();
     many.devices[1].connected=false;again(many,0,2);
     Editor& latest=fresh(many);
     check(latest.returned && holds(many,2,clarity),"the latest of several is used");
@@ -698,7 +778,7 @@ static void returning() {
         clear();
         Pretend p;
         Editor& h=fresh(p);
-        h.choosePreset(1);h.saveDraft();
+        h.choosePreset(Warm);h.saveDraft();
         again(p,0,2);change(p,h);
         const int writes=p.writes;
         Editor& i=fresh(p);
@@ -731,7 +811,7 @@ int main(int count,char** words) {
     MultiByteToWideChar(CP_ACP,0,words[1],-1,folder,MAX_PATH);
     CreateDirectoryW(folder,nullptr);
     if(count>2){if(!strcmp(words[2],"give"))give();else receive();return 0;}
-    maths();gestures();adding();volumes();shelving();pasting();saving();editing();comparing();devices();flattening();returning();updates();
+    maths();ours();gestures();adding();volumes();shelving();pasting();saving();editing();comparing();devices();flattening();returning();updates();
     clear();
     return 0;
 }
